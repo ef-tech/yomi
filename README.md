@@ -47,20 +47,22 @@ bun install -g github:ef-tech/yomi
 
 ## アップデート
 
-最新の `main` を取得するには、もう一度同じコマンドを実行します。
-Bun は同じパッケージ名で再インストールするとリモートの最新ソースを取得して上書きします。
+いったん削除してから、もう一度インストールします。バックグラウンドで動かしている場合は、先に `yomi down --all` で止めてください。
 
 ```bash
+bun remove -g yomi
 bun install -g github:ef-tech/yomi
 ```
 
-特定のタグ・ブランチ・コミットを使いたい場合：
+特定のタグ・ブランチ・コミットを使いたい場合は、2 行目で `#` の後ろに指定します：
 
 ```bash
-bun install -g github:ef-tech/yomi#v0.2.0    # タグ
+bun install -g github:ef-tech/yomi#v0.25.0   # タグ
 bun install -g github:ef-tech/yomi#main      # ブランチ
 bun install -g github:ef-tech/yomi#abc1234   # コミット SHA
 ```
+
+**削除せずに別の版で上書きすると失敗します**（Bun 1.3.12 で確認）。GitHub から入れた yomi を別の版で上書きすると、`error: Package "yomi@github:ef-tech/yomi#…" has a dependency loop`（`DependencyLoop`）で止まります。その場合も、`bun remove -g yomi` してから入れ直せば更新できます。削除しても、各ディレクトリの `.yomiignore` やブラウザ側の表示設定は消えません。
 
 ## アンインストール
 
