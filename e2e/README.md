@@ -16,6 +16,7 @@ h1 と内部リンクを `smoke.e2e.ts` が assert している（実際に説�
 |---|---|---|
 | `fixtures/README.md` | **起動時に開くファイル**・内部リンク | h1 が `yomi E2E fixture` / `docs/guide.md` へのリンクを持つ / **ルート直下にあること**（下記） |
 | `fixtures/docs/guide.md` | 階層表示と遷移の起点 | **ツリーの先頭ファイルであること**（下記） |
+| `fixtures/docs/images.md` / `media-*.png` | 縦長の画像の高さの上限 (#177) | 縦長 540×1200・横長 1600×900 の PNG を 1 枚ずつ表示し、縦長を `width="200"` でもう 1 枚出す（PNG はツリーに出ない） |
 | `fixtures/docs/links.md` | 編集・保存・外部リンクバナー | **外部リンクはちょうど 1 本**（strict locator で引く） |
 | `fixtures/docs/mermaid.md` | Mermaid の実描画 | ```mermaid のコードブロックを 1 つ持ち、`開始` / `終了` を含む |
 | `fixtures/docs/outline.md` | 目次と見出しジャンプ | **H1-H3 がちょうど 5 個** / **スクロールが要る長さ**（短いと見出しジャンプの確認にならない） |
