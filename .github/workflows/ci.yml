@@ -38,7 +38,7 @@ jobs:
         uses: oven-sh/setup-bun@v2
         with:
           # vendor bundle の鮮度検証 (git diff --exit-code) を決定的にするため patch まで固定。
-          # dompurify/mermaid を更新したら bun run build で再生成しコミットする (README 参照)。
+          # dompurify/mermaid を更新したら bun run build で再生成しコミットする (CONTRIBUTING.md 参照)。
           # **dependabot-lockfile.yml と同じ版に揃える** — 版がずれると生成される
           # bun.lock が食い違い、追記した直後にこの --frozen-lockfile がまた落ちる。
           bun-version: "1.3.12"

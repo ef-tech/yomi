@@ -14,7 +14,7 @@ name: Dependabot generated files
 # 責務が 2 つになったので表示名 (name) と job id は実態に合わせたが、ファイル名
 # `dependabot-lockfile.yml` と secret 名 `DEPENDABOT_LOCKFILE_TOKEN` はそのままにしている。
 # secret 名を変えると登録済みの PAT を人が入れ直すまでワークフローが止まるため
-# (README のセットアップ手順もやり直しになる)、名前の綺麗さに見合わない。
+# (CONTRIBUTING.md のセットアップ手順もやり直しになる)、名前の綺麗さに見合わない。
 #
 # **なぜ workflow_run なのか**
 # dependabot が起こした pull_request / pull_request_target の GITHUB_TOKEN は
@@ -31,7 +31,7 @@ name: Dependabot generated files
 # fine-grained PAT (このリポジトリの Contents: Read and write) を発行し、
 # **Actions secrets** に `DEPENDABOT_LOCKFILE_TOKEN` として登録する。
 # Dependabot secrets ではない — このワークフローは dependabot コンテキストで
-# 動かないため、通常の Actions secrets を読む。手順は README の「開発」を参照。
+# 動かないため、通常の Actions secrets を読む。手順は CONTRIBUTING.md を参照。
 #
 # **採らなかった案**
 # - CI 側で dependabot PR だけ --frozen-lockfile を外す: PR は通るが main の
@@ -73,7 +73,7 @@ jobs:
       - name: PAT の登録を確認する
         run: |
           if [ -z "$TOKEN" ]; then
-            echo "::error::Actions secret DEPENDABOT_LOCKFILE_TOKEN が未登録です。fine-grained PAT (このリポジトリの Contents: Read and write) を発行し、Actions secrets に登録してください (README の「開発」を参照)。"
+            echo "::error::Actions secret DEPENDABOT_LOCKFILE_TOKEN が未登録です。fine-grained PAT (このリポジトリの Contents: Read and write) を発行し、Actions secrets に登録してください (CONTRIBUTING.md を参照)。"
             exit 1
           fi
 
