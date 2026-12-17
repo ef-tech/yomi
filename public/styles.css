@@ -834,6 +834,7 @@ body {
   padding: 2rem 2.5rem;
   width: 100%;
   min-width: 0;
+  container-type: size;
 }
 
 /* ===== テキストファイルの読み取り専用表示 (Issue #155) ===== */
@@ -1289,6 +1290,10 @@ body {
   height: auto;
 }
 
+.markdown-body img.is-portrait:not([width]):not([height]) {
+  max-height: calc(100cqh * 2 / 3);
+}
+
 .markdown-body a[target="_blank"] > img {
   cursor: zoom-in;
 }
@@ -1718,6 +1723,10 @@ body {
   .preview {
     padding-inline: 1rem;
     padding-block: 1rem;
+  }
+
+  .markdown-body img.is-portrait:not([width]):not([height]) {
+    max-height: 100cqh;
   }
 
   /* テーブル / pre は横スクロール許可 */
