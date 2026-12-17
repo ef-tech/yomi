@@ -236,6 +236,8 @@ Supported extensions: `.png` / `.jpg` / `.jpeg` / `.gif` / `.webp` / `.svg` / `.
 
 Clicking an image in the preview opens that image URL in a new tab (the `<img>` is wrapped in `<a target="_blank" rel="noopener noreferrer">`). The browser's native image view provides full-size / zoom / save. A `cursor: zoom-in` shows on hover. An image wrapped in a link in markdown like `[![](foo.png)](url)` prioritizes the link target and does not trigger the image jump.
 
+**Tall (portrait) images such as phone screenshots are scaled down to fit the height of the preview pane (Issue #177).** Stretched to the full width, you would have to scroll to see a single screenshot. The cap is 2/3 of the visible pane height on desktop widths and the full pane height on phone widths (767px or less), keeping the aspect ratio. Landscape and square images, and images sized with `width` / `height` attributes like `<img width="300">`, are left as they are. Click an image to open it at full size.
+
 ### Save an article's images as a zip (Issue #140)
 
 Download every image referenced by the Markdown you are viewing **as a single zip**. Use the **"Images zip"** button at the top right (on phones, "🗜️ Save images as zip" in the ⋮ menu).
