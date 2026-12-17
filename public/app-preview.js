@@ -193,6 +193,7 @@ export function createPreview(ctx) {
     // **サニタイズ後の DOM に後付けする。** HTML 文字列へ混ぜると
     // サニタイザ (#21 / #59) の許可設定を広げることになる
     ctx.codeCopy.decorate();
+    ctx.imageFit.decorate();
   }
 
   function renderCurrentFile() {

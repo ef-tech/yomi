@@ -12,6 +12,7 @@ import {
 } from "./app-context.js";
 import { createDocument } from "./app-document.js";
 import { createEditor } from "./app-editor.js";
+import { createImageFit } from "./app-image-fit.js";
 import { createImageDownload } from "./app-images.js";
 import { createMobileUi } from "./app-mobile.js";
 import { isTopOverlay, shortcutsBlocked } from "./app-overlays.js";
@@ -42,6 +43,7 @@ import { prefs } from "./prefs.js";
  * | `app-images.js` | 記事の参照画像を zip でダウンロード |
  * | `app-yomiignore.js` | 除外設定 (`.yomiignore`) の編集パネル |
  * | `app-code-copy.js` | プレビュー内のコードブロックのコピーボタン |
+ * | `app-image-fit.js` | プレビュー内の縦長の画像に印を付け、表示欄の高さに収める |
  * | `app-overlays.js` | 重なったオーバーレイの優先順位 (`Esc` とショートカットの門番) |
  * | `app-websocket.js` | ライブリロード |
  *
@@ -80,6 +82,7 @@ ctx.quickOpen = createQuickOpen(ctx);
 ctx.images = createImageDownload(ctx);
 ctx.yomiignore = createYomiignorePanel(ctx);
 ctx.codeCopy = createCodeCopy(ctx);
+ctx.imageFit = createImageFit(ctx);
 
 // 言語変更のたびに静的 (data-i18n) + 動的 DOM 文言を再適用する (Issue #48)。
 // applyLang → setLang の中で発火するため、最初の applyLang より前に購読する。
@@ -110,6 +113,7 @@ ctx.preview.wireTocActions();
 ctx.document.wireLinkNavigation();
 ctx.quickOpen.wire();
 ctx.images.wire();
+ctx.imageFit.wire();
 ctx.yomiignore.wire();
 ctx.editor.wireConflictDiff();
 wireKeyboard();
