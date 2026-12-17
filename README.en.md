@@ -47,20 +47,22 @@ bun install -g github:ef-tech/yomi
 
 ## Updating
 
-To pull the latest `main`, run the same command again.
-Reinstalling under the same package name makes Bun fetch and overwrite with the latest remote source.
+Remove yomi first, then install it again. If you run it in the background, stop it with `yomi down --all` beforehand.
 
 ```bash
+bun remove -g yomi
 bun install -g github:ef-tech/yomi
 ```
 
-To use a specific tag, branch, or commit:
+To use a specific tag, branch, or commit, add it after `#` on the second line:
 
 ```bash
-bun install -g github:ef-tech/yomi#v0.2.0    # tag
+bun install -g github:ef-tech/yomi#v0.25.0   # tag
 bun install -g github:ef-tech/yomi#main      # branch
 bun install -g github:ef-tech/yomi#abc1234   # commit SHA
 ```
+
+**Installing a different version over the current one fails** (confirmed with Bun 1.3.12). Installing a different version of yomi from GitHub on top of the current one stops with `error: Package "yomi@github:ef-tech/yomi#…" has a dependency loop` (`DependencyLoop`). In that case, run `bun remove -g yomi` and install again. Removing yomi does not delete the `.yomiignore` files in your directories or the display settings stored in your browser.
 
 ## Uninstall
 
