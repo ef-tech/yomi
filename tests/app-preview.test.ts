@@ -382,3 +382,613 @@ describe("タスクリストのチェック", () => {
     expect(h.qa<HTMLInputElement>('#preview input[type="checkbox"]')[0]?.disabled).toBe(false);
   });
 });
+
+describe("タスクリストのチェックで表示を作り直さない", () => {
+  const TASKS = "- [ ] one\n- [ ] two\n- [ ] three\n";
+
+  const renderTasks = (raw: string) =>
+    `<ul>${raw
+      .split("\n")
+      .filter((line) => line.startsWith("- ["))
+      .map(
+        (line) =>
+          `<li><input ${line.startsWith("- [x]") ? 'checked="" ' : ""}disabled="" type="checkbox"> ${line.slice(6)}</li>`,
+      )
+      .join("")}</ul>`;
+
+  async function bootTasks(raw = TASKS) {
+    const harness = await boot({
+      files: {
+        "README.md": { raw, html: renderTasks(raw), sha: "sha-1" },
+        "docs/guide.md": { raw: "- [ ] guide\n", html: renderTasks("- [ ] guide"), sha: "sha-g" },
+      },
+    });
+    harness.renderHtml = renderTasks;
+    return harness;
+  }
+
+  const boxes = () => h.qa<HTMLInputElement>('#preview input[type="checkbox"]');
+  const checks = () => boxes().map((box) => box.checked);
+  const posts = () => h.fetchCalls.filter((c) => c.url === "/api/file" && c.method === "POST");
+
+  function toggle(index: number) {
+    const box = boxes()[index];
+    if (!box) throw new Error(`${index} 番目のチェックボックスがありません`);
+    box.click();
+    return box;
+  }
+
+  function holdSaves() {
+    const send = globalThis.fetch;
+    const held: (() => void)[] = [];
+    globalThis.fetch = (async (input: string, init?: RequestInit) => {
+      if (init?.method === "POST") await new Promise<void>((resolve) => held.push(resolve));
+      return send(input, init);
+    }) as typeof fetch;
+    return {
+      count: () => held.length,
+      async releaseNext() {
+        held.shift()?.();
+        await h.flush(6);
+      },
+    };
+  }
+
+  function holdNextRead(path: string) {
+    const send = globalThis.fetch;
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let reads = 0;
+    globalThis.fetch = (async (input: string, init?: RequestInit) => {
+      const response = await send(input, init);
+      if (input === `/api/file?path=${encodeURIComponent(path)}`) {
+        reads++;
+        if (reads === 1) await released;
+      }
+      return response;
+    }) as typeof fetch;
+    return {
+      count: () => reads,
+      release: async () => {
+        release();
+        await h.flush(6);
+      },
+    };
+  }
+
+  async function saveInMdView(body: string) {
+    h.click(viewBtn(h, "md"));
+    h.click(h.el("edit-btn"));
+    await h.flush();
+    const editor = h.el<HTMLTextAreaElement>("editor");
+    editor.value = body;
+    editor.dispatchEvent(new h.window.Event("input", { bubbles: true }));
+    h.click(h.el("edit-btn"));
+    await h.flush(6);
+    h.click(viewBtn(h, "split"));
+    await h.flush(6);
+  }
+
+  function failPostNumber(target: number, status: number, body: unknown) {
+    let count = 0;
+    h.intercept = (url, method) => {
+      if (url !== "/api/file" || method !== "POST") return undefined;
+      count += 1;
+      return count === target ? { status, body } : undefined;
+    };
+  }
+
+  test("要素・スクロール位置・図はそのままで、ソースとチェックだけが変わる", async () => {
+    h = await bootTasks();
+    const withDiagram = (raw: string) => `<pre class="mermaid">graph TD</pre>${renderTasks(raw)}`;
+    h.renderHtml = withDiagram;
+    h.files["README.md"] = { raw: TASKS, html: withDiagram(TASKS), sha: "sha-2" };
+    h.ws.emit({ type: "changed", path: "README.md" });
+    await h.flush(6);
+    const before = boxes();
+    const preview = h.el("preview");
+    const source = h.el("source");
+    preview.scrollTop = 120;
+    source.scrollTop = 80;
+    const mermaidRuns = mermaidStub.runCalls.length;
+    expect(mermaidRuns).toBeGreaterThan(0);
+
+    const box = toggle(1);
+    expect(box.disabled).toBe(false);
+    await h.flush(6);
+
+    expect(boxes().every((shown, i) => shown === before[i])).toBe(true);
+    expect(preview.scrollTop).toBe(120);
+    expect(source.scrollTop).toBe(80);
+    expect(mermaidStub.runCalls).toHaveLength(mermaidRuns);
+    expect(checks()).toEqual([false, true, false]);
+    expect(source.textContent).toBe("- [ ] one\n- [x] two\n- [ ] three\n");
+
+    toggle(2);
+    await h.flush(6);
+    expect(boxes().every((shown, i) => shown === before[i])).toBe(true);
+    expect(preview.scrollTop).toBe(120);
+    expect(checks()).toEqual([false, true, true]);
+  });
+
+  test("続けて押すと、前の保存の結果をもとに 1 件ずつ保存する", async () => {
+    h = await bootTasks();
+    const saves = holdSaves();
+    toggle(0);
+    toggle(2);
+    await h.flush(6);
+    expect(saves.count()).toBe(1);
+
+    await saves.releaseNext();
+    expect(checks()).toEqual([true, false, true]);
+    expect(saves.count()).toBe(1);
+
+    await saves.releaseNext();
+    expect(h.files["README.md"]?.raw).toBe("- [x] one\n- [ ] two\n- [x] three\n");
+    expect(checks()).toEqual([true, false, true]);
+    expect(posts().map((c) => c.body?.baseSha)).toEqual(["sha-1", "sha-README.md-1"]);
+  });
+
+  test("保存待ちの間に同じチェックをもう一度押すと元に戻る", async () => {
+    h = await bootTasks();
+    const saves = holdSaves();
+    toggle(0);
+    toggle(0);
+    await saves.releaseNext();
+    expect(checks()).toEqual([false, false, false]);
+
+    await saves.releaseNext();
+    expect(posts()).toHaveLength(2);
+    expect(h.files["README.md"]?.raw).toBe(TASKS);
+    expect(checks()).toEqual([false, false, false]);
+  });
+
+  test("保存待ちの間にテーマを切り替えても付けたチェックが見えたままで、押し直した結果どおりに保存される", async () => {
+    h = await bootTasks();
+    const saves = holdSaves();
+    toggle(0);
+    toggle(1);
+    h.click(themeBtn(h, "dark"));
+    await h.flush(6);
+    expect(checks()).toEqual([true, true, false]);
+
+    toggle(0);
+    expect(checks()).toEqual([false, true, false]);
+    await saves.releaseNext();
+    await saves.releaseNext();
+    await saves.releaseNext();
+    expect(checks()).toEqual([false, true, false]);
+    expect(h.files["README.md"]?.raw).toBe("- [ ] one\n- [x] two\n- [ ] three\n");
+  });
+
+  test("保存待ちの間に別のファイルへ行って戻っても、付けたチェックが見えたままになる", async () => {
+    h = await bootTasks();
+    const saves = holdSaves();
+    toggle(0);
+    toggle(2);
+    h.click(h.treeItem("docs/guide.md"));
+    await h.flush(6);
+    expect(checks()).toEqual([false]);
+    h.click(h.treeItem("README.md"));
+    await h.flush(6);
+    expect(checks()).toEqual([true, false, true]);
+
+    await saves.releaseNext();
+    await saves.releaseNext();
+    expect(checks()).toEqual([true, false, true]);
+    expect(h.files["README.md"]?.raw).toBe("- [x] one\n- [ ] two\n- [x] three\n");
+  });
+
+  test("戻るときの読み込みが保存より遅れて古い内容で届いても、保存した内容を見せる", async () => {
+    h = await bootTasks();
+    const saves = holdSaves();
+    toggle(0);
+    h.click(h.treeItem("docs/guide.md"));
+    await h.flush(6);
+    const read = holdNextRead("README.md");
+    h.click(h.treeItem("README.md"));
+    await h.flush(6);
+    await saves.releaseNext();
+    await read.release();
+    expect(read.count()).toBe(1);
+    expect(h.el("current-path").textContent).toBe("README.md");
+    expect(checks()).toEqual([true, false, false]);
+
+    toggle(1);
+    await saves.releaseNext();
+    expect(h.el("conflict-banner").hidden).toBe(true);
+    expect(h.files["README.md"]?.raw).toBe("- [x] one\n- [x] two\n- [ ] three\n");
+  });
+
+  test("途中まで保存できたところで戻っても、付けたチェックが見えたままになる", async () => {
+    h = await bootTasks();
+    const saves = holdSaves();
+    toggle(0);
+    toggle(2);
+    h.click(h.treeItem("docs/guide.md"));
+    await h.flush(6);
+    const read = holdNextRead("README.md");
+    h.click(h.treeItem("README.md"));
+    await h.flush(6);
+    await saves.releaseNext();
+    await read.release();
+    expect(checks()).toEqual([true, false, true]);
+
+    await saves.releaseNext();
+    expect(checks()).toEqual([true, false, true]);
+    expect(h.files["README.md"]?.raw).toBe("- [x] one\n- [ ] two\n- [x] three\n");
+  });
+
+  test("途中まで保存できたところで他のエディタが保存していたら、戻ったときにその内容を見せる", async () => {
+    h = await bootTasks();
+    const saves = holdSaves();
+    toggle(0);
+    toggle(2);
+    h.click(h.treeItem("docs/guide.md"));
+    await h.flush(6);
+    await saves.releaseNext();
+    const edited = "- [ ] other\n";
+    h.files["README.md"] = { raw: edited, html: renderTasks(edited), sha: "sha-other" };
+    h.click(h.treeItem("README.md"));
+    await h.flush(6);
+    expect(h.q("#preview li").textContent?.trim()).toBe("other");
+    expect(checks()).toEqual([false]);
+
+    await saves.releaseNext();
+    expect(h.files["README.md"]?.raw).toBe(edited);
+    expect(h.el("conflict-banner").hidden).toBe(false);
+  });
+
+  test("途中まで保存できたところで他のエディタが元の内容へ戻していたら、戻ったときに元の内容を見せる", async () => {
+    h = await bootTasks();
+    const original = { ...h.files["README.md"] } as (typeof h.files)[string];
+    const saves = holdSaves();
+    toggle(0);
+    toggle(2);
+    h.click(h.treeItem("docs/guide.md"));
+    await h.flush(6);
+    await saves.releaseNext();
+    h.files["README.md"] = original;
+    h.click(h.treeItem("README.md"));
+    await h.flush(6);
+    expect(h.el("source").textContent).toBe(TASKS);
+    expect(checks()).toEqual([false, false, true]);
+
+    await saves.releaseNext();
+    expect(h.files["README.md"]?.raw).toBe(TASKS);
+    expect(checks()).toEqual([false, false, false]);
+    expect(h.el("conflict-banner").hidden).toBe(false);
+  });
+
+  test("保存待ちの間に移った先のファイルでチェックを押しても、それぞれのファイルに保存される", async () => {
+    h = await bootTasks();
+    const saves = holdSaves();
+    toggle(1);
+    h.click(h.treeItem("docs/guide.md"));
+    await h.flush(6);
+    toggle(0);
+    await saves.releaseNext();
+    await saves.releaseNext();
+
+    expect(h.files["README.md"]?.raw).toBe("- [ ] one\n- [x] two\n- [ ] three\n");
+    expect(h.files["docs/guide.md"]?.raw).toBe("- [x] guide\n");
+    expect(checks()).toEqual([true]);
+    expect(h.el("conflict-banner").hidden).toBe(true);
+  });
+
+  test("保存待ちの間だけ、ページを閉じるときに警告する", async () => {
+    h = await bootTasks();
+    const saves = holdSaves();
+    const leave = () => {
+      const ev = new h.window.Event("beforeunload", { cancelable: true });
+      h.window.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    };
+    expect(leave()).toBe(false);
+    toggle(0);
+    expect(leave()).toBe(true);
+    await saves.releaseNext();
+    expect(leave()).toBe(false);
+  });
+
+  test("チェックしたあとに別のファイルを開くと、先頭から表示する", async () => {
+    h = await bootTasks();
+    h.el("preview").scrollTop = 120;
+    h.el("source").scrollTop = 80;
+    toggle(0);
+    await h.flush(6);
+    h.click(h.treeItem("docs/guide.md"));
+    await h.flush(6);
+    expect(h.el("preview").scrollTop).toBe(0);
+    expect(h.el("source").scrollTop).toBe(0);
+  });
+
+  test("保存待ちの間に他のエディタの保存を読み直したら、競合のあとはその内容を見せる", async () => {
+    h = await bootTasks();
+    const saves = holdSaves();
+    toggle(0);
+    toggle(1);
+    const outside = "- [ ] zero\n- [ ] one\n- [x] two\n";
+    h.files["README.md"] = { raw: outside, html: renderTasks(outside), sha: "sha-outside" };
+    h.ws.emit({ type: "changed", path: "README.md" });
+    await h.flush(6);
+    await saves.releaseNext();
+
+    expect(posts()).toHaveLength(1);
+    expect(checks()).toEqual([false, false, true]);
+    expect(h.files["README.md"]?.raw).toBe(outside);
+  });
+
+  test("途中の保存が失敗したら残りを取りやめ、保存できた内容へ戻す", async () => {
+    h = await bootTasks();
+    failPostNumber(2, 500, { error: "boom" });
+    toggle(0);
+    toggle(1);
+    toggle(2);
+    await h.flush(12);
+
+    expect(posts()).toHaveLength(2);
+    expect(checks()).toEqual([true, false, false]);
+    expect(h.files["README.md"]?.raw).toBe("- [x] one\n- [ ] two\n- [ ] three\n");
+    expect(h.el("status").textContent).toContain("boom");
+
+    toggle(2);
+    await h.flush(6);
+    expect(h.files["README.md"]?.raw).toBe("- [x] one\n- [ ] two\n- [x] three\n");
+  });
+
+  test("途中の保存が競合したら残りを取りやめ、他の人の内容は画面に写さない", async () => {
+    h = await bootTasks();
+    const theirs = "- [x] one\n- [x] two\n- [x] three\n";
+    failPostNumber(2, 409, {
+      error: "conflict",
+      path: "README.md",
+      raw: theirs,
+      html: renderTasks(theirs),
+      sha: "sha-theirs",
+    });
+    toggle(0);
+    toggle(1);
+    toggle(2);
+    await h.flush(12);
+
+    expect(posts()).toHaveLength(2);
+    expect(checks()).toEqual([true, false, false]);
+    expect(h.el("conflict-banner").hidden).toBe(false);
+  });
+
+  test("競合したあと元の内容に戻っていれば、次に保存できたときに案内を閉じる", async () => {
+    h = await bootTasks();
+    const mine = h.files["README.md"];
+    if (!mine) throw new Error("README.md がありません");
+    h.files["README.md"] = { raw: "他の内容\n", html: "<p>他の内容</p>", sha: "sha-theirs" };
+    toggle(0);
+    await h.flush(6);
+    expect(h.el("conflict-banner").hidden).toBe(false);
+
+    h.files["README.md"] = mine;
+    toggle(0);
+    await h.flush(6);
+    expect(h.el("conflict-banner").hidden).toBe(true);
+    expect(h.files["README.md"]?.raw).toBe("- [x] one\n- [ ] two\n- [ ] three\n");
+  });
+
+  test("他のエディタの保存を読み直したあとも、編集で保存したあとも競合しない", async () => {
+    h = await bootTasks();
+    toggle(0);
+    await h.flush(6);
+
+    const outside = "- [x] one\n- [ ] two\n- [ ] three\n- [ ] four\n";
+    h.files["README.md"] = { raw: outside, html: renderTasks(outside), sha: "sha-outside" };
+    h.ws.emit({ type: "changed", path: "README.md" });
+    await h.flush(6);
+    toggle(3);
+    await h.flush(6);
+    expect(posts().at(-1)?.body?.baseSha).toBe("sha-outside");
+
+    h.click(h.el("edit-btn"));
+    await h.flush();
+    const editor = h.el<HTMLTextAreaElement>("editor");
+    editor.value = "- [ ] edited\n";
+    editor.dispatchEvent(new h.window.Event("input", { bubbles: true }));
+    h.click(h.el("edit-btn"));
+    await h.flush(6);
+    toggle(0);
+    await h.flush(6);
+
+    expect(h.files["README.md"]?.raw).toBe("- [x] edited\n");
+    expect(h.el("conflict-banner").hidden).toBe(true);
+  });
+
+  test("保存待ちの間に編集を始めると、すべて保存し終えてから編集に入る", async () => {
+    h = await bootTasks();
+    const saves = holdSaves();
+    toggle(0);
+    toggle(1);
+    h.click(h.el("edit-btn"));
+    await saves.releaseNext();
+    expect(h.el("content-body").classList.contains("is-editing")).toBe(false);
+
+    await saves.releaseNext();
+    expect(h.el("content-body").classList.contains("is-editing")).toBe(true);
+    const editor = h.el<HTMLTextAreaElement>("editor");
+    expect(editor.value).toBe("- [x] one\n- [x] two\n- [ ] three\n");
+
+    editor.value += "追記\n";
+    editor.dispatchEvent(new h.window.Event("input", { bubbles: true }));
+    h.click(h.el("edit-btn"));
+    await saves.releaseNext();
+    expect(h.files["README.md"]?.raw).toBe("- [x] one\n- [x] two\n- [ ] three\n追記\n");
+  });
+
+  test("保存待ちの間に編集を始めても、保存に失敗したら編集に入らない", async () => {
+    h = await bootTasks();
+    const saves = holdSaves();
+    failPostNumber(1, 500, { error: "boom" });
+    toggle(0);
+    h.click(h.el("edit-btn"));
+    await saves.releaseNext();
+
+    expect(h.el("content-body").classList.contains("is-editing")).toBe(false);
+    expect(h.el("status").textContent).toContain("boom");
+    expect(checks()).toEqual([false, false, false]);
+  });
+
+  test("編集の開始を待つ間に別のファイルへ移ったら、移った先では編集に入らない", async () => {
+    h = await bootTasks();
+    const saves = holdSaves();
+    toggle(0);
+    h.click(h.el("edit-btn"));
+    h.click(h.treeItem("docs/guide.md"));
+    await h.flush(6);
+    await saves.releaseNext();
+
+    expect(h.el("current-path").textContent).toBe("docs/guide.md");
+    expect(h.el("content-body").classList.contains("is-editing")).toBe(false);
+  });
+
+  test("保存待ちの間に別のファイルへ移っても引き戻されず、残りも元のファイルへ保存する", async () => {
+    h = await bootTasks();
+    const saves = holdSaves();
+    toggle(0);
+    toggle(2);
+    h.click(h.treeItem("docs/guide.md"));
+    await h.flush(6);
+    await saves.releaseNext();
+    await saves.releaseNext();
+
+    expect(h.el("current-path").textContent).toBe("docs/guide.md");
+    expect(h.el("source").textContent).toBe("- [ ] guide\n");
+    expect(checks()).toEqual([false]);
+    expect(h.files["README.md"]?.raw).toBe("- [x] one\n- [ ] two\n- [x] three\n");
+    expect(h.files["docs/guide.md"]?.raw).toBe("- [ ] guide\n");
+  });
+
+  for (const [label, status] of [
+    ["競合", 409],
+    ["失敗", 500],
+  ] as const) {
+    test(`別のファイルへ移ったあとで${label}が返ったら、元のファイル名付きで知らせるだけにする`, async () => {
+      h = await bootTasks();
+      const saves = holdSaves();
+      failPostNumber(1, status, { error: "boom", path: "README.md", raw: "x", html: "", sha: "y" });
+      toggle(0);
+      toggle(1);
+      h.click(h.treeItem("docs/guide.md"));
+      await h.flush(6);
+      await saves.releaseNext();
+
+      expect(posts()).toHaveLength(1);
+      expect(h.el("conflict-banner").hidden).toBe(true);
+      expect(h.el("status").classList.contains("is-error")).toBe(true);
+      expect(h.el("status").textContent).toContain("README.md");
+      expect(checks()).toEqual([false]);
+      expect(h.files["docs/guide.md"]?.raw).toBe("- [ ] guide\n");
+    });
+  }
+
+  test("押したものと違う行が書き換わったら、書き換わったほうを ON に見せる", async () => {
+    h = await bootTasks();
+    h.renderHtml = () => renderTasks("- [ ] one\n- [x] two\n- [ ] three\n");
+    toggle(0);
+    await h.flush(6);
+    expect(checks()).toEqual([false, true, false]);
+  });
+
+  for (const [label, edited, expected] of [
+    ["順番を入れ替え", "- [ ] two\n- [ ] one\n- [ ] three\n", ["two", "one", "three"]],
+    [
+      "行を足し",
+      "- [ ] zero\n- [ ] one\n- [ ] two\n- [ ] three\n",
+      ["zero", "one", "two", "three"],
+    ],
+  ] as const) {
+    test(`MD 表示で${label}て保存したあとにチェックを押すと、保存された内容で作り直す`, async () => {
+      h = await bootTasks();
+      await saveInMdView(edited);
+
+      toggle(0);
+      await h.flush(6);
+      expect(h.files["README.md"]?.raw).toBe(edited.replace("[ ]", "[x]"));
+      expect(h.qa("#preview li").map((li) => li.textContent?.trim())).toEqual([...expected]);
+      expect(checks()).toEqual(expected.map((_, i) => i === 0));
+    });
+  }
+
+  test("MD 表示で編集・保存したあとのチェックが保存に失敗したら、保存されている内容で作り直す", async () => {
+    h = await bootTasks();
+    await saveInMdView("- [ ] two\n- [x] one\n- [ ] three\n");
+    failPostNumber(1, 500, { error: "boom" });
+
+    toggle(0);
+    await h.flush(6);
+    expect(h.qa("#preview li").map((li) => li.textContent?.trim())).toEqual([
+      "two",
+      "one",
+      "three",
+    ]);
+    expect(checks()).toEqual([false, true, false]);
+    expect(h.el("status").textContent).toContain("boom");
+  });
+
+  test("保存の応答に危険な HTML があっても、作り直したときに持ち込まない", async () => {
+    h = await bootTasks();
+    h.renderHtml = (raw) => `${renderTasks(raw)}<img src="x" onerror="alert(1)">`;
+    toggle(0);
+    await h.flush(6);
+    h.click(themeBtn(h, "dark"));
+    await h.flush(6);
+    expect(h.q("#preview img").hasAttribute("onerror")).toBe(false);
+  });
+
+  test("画面とチェックの個数が合わないときは、保存された内容で作り直す", async () => {
+    h = await bootTasks();
+    h.renderHtml = () => renderTasks("- [x] one\n- [ ] two\n");
+    toggle(0);
+    await h.flush(6);
+    expect(checks()).toEqual([true, false]);
+    expect(boxes().every((box) => !box.disabled)).toBe(true);
+  });
+
+  test("ソースに対応する行が無ければチェックを戻す", async () => {
+    h = await bootTasks("");
+    h.files["README.md"] = { raw: "本文\n", html: renderTasks("- [ ] html"), sha: "sha-2" };
+    h.ws.emit({ type: "changed", path: "README.md" });
+    await h.flush(6);
+    toggle(0);
+    await h.flush(6);
+    expect(checks()).toEqual([false]);
+    expect(posts()).toHaveLength(0);
+    expect(h.el("status").classList.contains("is-error")).toBe(true);
+  });
+
+  test("テーマを切り替えてもチェックは古い内容に戻らず、続けて押せる", async () => {
+    h = await bootTasks();
+    toggle(0);
+    await h.flush(6);
+    h.click(themeBtn(h, "dark"));
+    await h.flush(6);
+    expect(checks()).toEqual([true, false, false]);
+
+    toggle(1);
+    await h.flush(6);
+    expect(h.files["README.md"]?.raw).toBe("- [x] one\n- [x] two\n- [ ] three\n");
+  });
+
+  test("競合でサーバの内容を取り込んだあとも押せる", async () => {
+    h = await bootTasks();
+    const theirs = "- [ ] one\n- [x] two\n- [ ] three\n";
+    h.files["README.md"] = { raw: theirs, html: renderTasks(theirs), sha: "sha-theirs" };
+    toggle(0);
+    await h.flush(6);
+    h.click(h.el("conflict-take-server"));
+    await h.flush(6);
+    expect(checks()).toEqual([false, true, false]);
+
+    toggle(0);
+    await h.flush(6);
+    expect(h.files["README.md"]?.raw).toBe("- [x] one\n- [x] two\n- [ ] three\n");
+  });
+});

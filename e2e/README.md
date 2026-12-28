@@ -20,6 +20,7 @@ h1 と内部リンクを `smoke.e2e.ts` が assert している（実際に説�
 | `fixtures/docs/links.md` | 編集・保存・外部リンクバナー | **外部リンクはちょうど 1 本**（strict locator で引く） |
 | `fixtures/docs/mermaid.md` | Mermaid の実描画 | ```mermaid のコードブロックを 1 つ持ち、`開始` / `終了` を含む |
 | `fixtures/docs/outline.md` | 目次と見出しジャンプ | **H1-H3 がちょうど 5 個** / **スクロールが要る長さ**（短いと見出しジャンプの確認にならない） |
+| `fixtures/docs/tasks.md` | チェックボックスを押したときの表示位置と保存 (#188) | 先頭に Mermaid 図を 1 つ持つ / **スクロールが要る長さ** / チェックはすべて OFF で、項目名が重複しない |
 
 ## ファイル名の制約
 
@@ -34,7 +35,7 @@ h1 と内部リンクを `smoke.e2e.ts` が assert している（実際に説�
 
 `sortTree`（`src/scanner.ts`）は**ディレクトリ優先 → `localeCompare`** で並べるので、
 
-- `docs/` 内に追加するなら `guide.md` より後ろに並ぶ名前にする（`g` < `l` < `m` < `o`）
+- `docs/` 内に追加するなら `guide.md` より後ろに並ぶ名前にする（`g` < `l` < `m` < `o` < `t`）
 - `docs/` より前に並ぶディレクトリを作らない
 
 **ディレクトリ内のファイルは畳まれた状態から始まる。** `openFile`（`e2e/helpers.ts`）が

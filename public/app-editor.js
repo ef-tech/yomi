@@ -226,8 +226,17 @@ export function createEditor(ctx) {
       // 編集モード中の「完了」: 未保存があれば保存 → 成功で閉じる、失敗なら編集モード継続
       handleFinishEdit().catch((err) => ctx.setStatus("error", errorText(err)));
     } else {
-      enterEditMode();
+      startEditing().catch((err) => ctx.setStatus("error", errorText(err)));
     }
+  }
+
+  /** @returns {Promise<void>} */
+  async function startEditing() {
+    const path = state.currentPath;
+    if (!path) return;
+    const saving = ctx.preview.pendingTaskSaves(path)?.finished;
+    if (saving && !(await saving)) return;
+    if (state.currentPath === path && !state.editing) enterEditMode();
   }
 
   /* ===== 競合バナー ===== */
@@ -604,7 +613,7 @@ export function createEditor(ctx) {
   /** タブを閉じようとしたときに未保存を警告する。 */
   function wireBeforeUnload() {
     window.addEventListener("beforeunload", (ev) => {
-      if (state.editing && state.dirty) {
+      if ((state.editing && state.dirty) || ctx.preview.hasUnsavedTasks()) {
         ev.preventDefault();
         ev.returnValue = "";
       }

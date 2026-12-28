@@ -131,9 +131,12 @@ export function createDocument(ctx) {
    * @returns {Promise<import("./api-types.js").FileResponse>}
    */
   async function loadFile(path) {
+    const saves = ctx.preview.pendingTaskSaves(path);
+    const replacedBefore = saves?.replacedShas.length;
     /** @type {import("./api-types.js").FileResponse} */
     const data = await fetchJson(`/api/file?path=${encodeURIComponent(path)}`);
-    return data;
+    const isOutdated = saves?.replacedShas.slice(replacedBefore).includes(data.sha);
+    return (isOutdated && saves?.latest) || data;
   }
 
   /**
@@ -171,7 +174,6 @@ export function createDocument(ctx) {
     ctx.editor.enableEditActions(!isText);
     ctx.editor.enableFileActions(true);
     ctx.preview.refreshToc();
-    ctx.preview.wireTaskCheckboxes();
   }
 
   /**
