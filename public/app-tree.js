@@ -375,10 +375,16 @@ export function createTree(ctx) {
   async function loadTree() {
     const loadId = ++lastLoadId;
     const startedConnectionId = connectionId;
+    const startedGen = state.treeGen;
     const { root, gen } = await fetchTree();
-    if (startedConnectionId !== connectionId || loadId < shownLoadId) return;
-    if (gen !== null && state.treeGen !== null && gen < state.treeGen) return;
-    renderTree(root, gen);
+
+    const isOldConnection = startedConnectionId !== connectionId;
+    if (isOldConnection && shownLoadId > 0) return;
+    if (loadId < shownLoadId) return;
+    const hasChanged = state.treeGen !== startedGen;
+    if (hasChanged && gen !== null && state.treeGen !== null && gen < state.treeGen) return;
+
+    renderTree(root, isOldConnection ? null : gen);
     shownLoadId = loadId;
   }
 

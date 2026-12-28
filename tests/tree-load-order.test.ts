@@ -212,6 +212,18 @@ describe("ツリーの取得が重なったとき (Issue #167)", () => {
     expect(treeGets()).toBe(count);
   });
 
+  test.each([
+    ["版が同じ", 4],
+    ["版が分からない", null],
+  ])("待つ間に追加の通知を反映しても、応答の%sなら、応答のほうを描く", async (_name, gen) => {
+    const respond = holdNextTree();
+    serve(gen, "a.md", "c.md", "応答.md");
+    await refresh();
+    await add("c.md", 4);
+    await respond();
+    expect(shown()).toEqual(["a.md", "c.md", "応答.md"]);
+  });
+
   test("後から始めた取得が失敗したら、先に始めた取得の応答を使う", async () => {
     const respondFirst = holdNextTree();
     serve(4, "a.md", "先.md");
@@ -261,6 +273,16 @@ describe("つなぎ直したとき (Issue #167)", () => {
     expect(shown()).toEqual(["a.md", "後.md"]);
   });
 
+  test("つなぎ直した後の取得を待つ間の通知は、版の続きに見えても、前のツリーには反映せずに取得し直す", async () => {
+    holdNextTree();
+    await connectAgain();
+    const count = treeGets();
+    serve(4, "a.md", "c.md");
+    await add("c.md", 4);
+    expect(treeGets()).toBe(count + 1);
+    expect(shown()).toEqual(["a.md", "c.md"]);
+  });
+
   test.each([
     ["新規作成", createFile],
     ["削除", deleteFile],
@@ -270,6 +292,25 @@ describe("つなぎ直したとき (Issue #167)", () => {
     serve(1, "a.md", "再起動後.md");
     await act();
     expect(shown()).toEqual(["a.md", "再起動後.md"]);
+  });
+
+  test("切れる前に始めた取得が届いた後でも、つなぎ直す前の保存の結果を描く", async () => {
+    const respond = holdNextTree();
+    await refresh();
+    h.ws.close();
+    await respond();
+    serve(1, "a.md", "再起動後.md");
+    await saveIgnore();
+    expect(shown()).toEqual(["a.md", "再起動後.md"]);
+  });
+
+  test("待つ間に追加の通知を反映してから切れても、古い版の応答で消さない", async () => {
+    const respond = holdNextTree();
+    await refresh();
+    await add("c.md", 4);
+    h.ws.close();
+    await respond();
+    expect(shown()).toEqual(["a.md", "b.md", "c.md"]);
   });
 
   test("切れた後に前のサーバの応答が届いても、つなぎ直した後のツリーを描く", async () => {
@@ -304,15 +345,43 @@ describe("起動時の取得の応答が遅れたとき (Issue #167)", () => {
     expect(h.el("current-path").textContent).toBe("a.md");
   });
 
-  test("待つ間につなぎ直しても、ツリーを描いて URL のファイルを開く", async () => {
-    const respondNew = holdNextTree();
-    serve(0, "a.md", "b.md", "後.md");
-    await connectAgain();
-    await h.respondAtBoot();
+  describe("待つ間につなぎ直したとき", () => {
+    let respondNew: () => Promise<void>;
 
-    expect(shown()).toEqual(["a.md", "b.md", "後.md"]);
-    expect(h.el("current-path").textContent).toBe("b.md");
-    await respondNew();
-    expect(shown()).toEqual(["a.md", "b.md", "後.md"]);
+    beforeEach(async () => {
+      respondNew = holdNextTree();
+      serve(0, "a.md", "b.md", "後.md");
+      await connectAgain();
+    });
+
+    test("起動時の応答が先に届けば、まずそれを描き、後から新しいツリーに替える", async () => {
+      await h.respondAtBoot();
+      expect(shown()).toEqual(["a.md", "b.md"]);
+      expect(h.el("current-path").textContent).toBe("b.md");
+
+      await respondNew();
+      expect(shown()).toEqual(["a.md", "b.md", "後.md"]);
+      expect(treeGets()).toBe(2);
+
+      await add("c.md", 1);
+      expect(shown()).toEqual(["a.md", "b.md", "c.md", "後.md"]);
+      expect(treeGets()).toBe(2);
+    });
+
+    test("起動時の応答が後に届けば、新しいツリーを残し、URL のファイルを開く", async () => {
+      await respondNew();
+      await h.respondAtBoot();
+      expect(shown()).toEqual(["a.md", "b.md", "後.md"]);
+      expect(h.el("current-path").textContent).toBe("b.md");
+      expect(treeGets()).toBe(2);
+    });
+
+    test("新しいツリーを描く前に届いた追加の通知は、起動時のツリーに反映せずに取得し直す", async () => {
+      await h.respondAtBoot();
+      serve(4, "a.md", "b.md", "c.md", "後.md");
+      await add("c.md", 4);
+      expect(treeGets()).toBe(3);
+      expect(shown()).toEqual(["a.md", "b.md", "c.md", "後.md"]);
+    });
   });
 });

@@ -8,7 +8,7 @@
  * 冒頭を参照)。
  */
 
-import { errorText, fetchJson, fetchTree } from "./app-context.js";
+import { errorText, fetchJson } from "./app-context.js";
 import { t } from "./i18n.js";
 
 const WS_RETRY_INITIAL = 500;
@@ -177,7 +177,6 @@ export function createWebSocketClient(ctx) {
     });
 
     ws.addEventListener("close", () => {
-      ctx.state.treeGen = null;
       setTimeout(connect, retryDelay);
       retryDelay = Math.min(retryDelay * 2, WS_RETRY_MAX);
     });
