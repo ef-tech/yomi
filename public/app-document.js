@@ -204,6 +204,11 @@ export function createDocument(ctx) {
     });
   }
 
+  /** @returns {string | null} */
+  function unsavedText() {
+    return state.dirty ? els.editor.value : null;
+  }
+
   /**
    * 全てのファイル遷移の起点。
    *
@@ -226,6 +231,7 @@ export function createDocument(ctx) {
   async function navigateTo(path, { history: mode = "push", hash = null } = {}) {
     if (mode === "push" && !ctx.editor.confirmLeaveEdit()) return false;
     ctx.preview.cancelJump();
+    const agreedToDiscard = unsavedText();
 
     let data;
     try {
@@ -234,6 +240,7 @@ export function createDocument(ctx) {
       ctx.setStatus("error", t("status.openFailed", { path, msg: errorText(err) }));
       return false;
     }
+    if (unsavedText() !== agreedToDiscard && !ctx.editor.confirmLeaveEdit()) return false;
 
     applyFile(data);
     scrollIntoHash(hash);
