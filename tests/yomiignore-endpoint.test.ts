@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, MAX_YOMIIGNORE_BYTES, type ServerHandle } from "../src/server.ts";
 import { YOMIIGNORE_FILENAME } from "../src/yomiignore.ts";
+import { writeUntilNotified } from "./helpers/write-until-notified.ts";
 
 /**
  * `/api/yomiignore`（Issue #164）。
@@ -348,10 +349,8 @@ describe("除外の差し替えと watcher", () => {
       // 張り直した watcher の初期スキャンを待つ
       await waitFor(() => readyCount >= 2, "張り直した watcher の初期スキャンが終わらない");
 
-      await writeFile(join(root, "build", "after.md"), "# after");
-      await waitFor(
-        () => sock.messages.some((m) => m.type === "tree" && m.path === "build/after.md"),
-        "解除したディレクトリの追加が通知されない",
+      await writeUntilNotified(join(root, "build", "after.md"), () =>
+        sock.messages.some((m) => m.type === "tree" && m.path === "build/after.md"),
       );
     } finally {
       sock.close();

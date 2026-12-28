@@ -1,10 +1,11 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { writeFileSync } from "node:fs";
+import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FSWatcher } from "chokidar";
 import { SaveMark, sha256 } from "../src/save-mark.ts";
-import { WATCH_GAP_MS, writeFileAtomic } from "../src/util/atomic-write.ts";
+import { writeFileAtomic } from "../src/util/atomic-write.ts";
 import {
   type ChangeListener,
   createWatcher,
@@ -13,6 +14,7 @@ import {
   type WatcherHandle,
   type WatcherOptions,
 } from "../src/watcher.ts";
+import { writeUntilNotified } from "./helpers/write-until-notified.ts";
 
 /** イベントの落ち着き (debounce 80ms + 配送) を待つ猶予。 */
 const DEBOUNCE_MARGIN_MS = 300;
@@ -50,29 +52,52 @@ async function waitFor(
  * 検出力は落ちない —— 落ちるのが遅くなるだけ。
  */
 const FS_EVENT_TIMEOUT_MS = 10_000;
-/** 上の待ちが尽きる前に Bun のテストタイムアウトが来ないようにする。 */
-const INTEGRATION_TIMEOUT_MS = 20_000;
+/**
+ * 上の待ち（初期スキャン・監視が届き始めるまで・変更の通知の 3 回）が尽きる前に、
+ * Bun のテストタイムアウトが来ないようにする。
+ */
+const INTEGRATION_TIMEOUT_MS = 35_000;
 
 /** 実 FS 統合テスト用の {@link waitFor}。macOS の配信遅延を見込んで長く待つ。 */
 function waitForFs(predicate: () => boolean): Promise<void> {
   return waitFor(predicate, { timeout: FS_EVENT_TIMEOUT_MS });
 }
 
+const PROBE_FILE = "_probe.md";
+
 /**
- * 実 chokidar 統合テスト用。初期スキャン完了 (ready) を Promise で待てるようにする。
- * 固定 sleep で ready を推測すると、初期スキャンが遅い CI で ready 前の書き込みが
- * 初期ファイル扱い (ignoreInitial) で取りこぼされ flaky になる (Issue #45)。
+ * 実 chokidar 統合テスト用。**変更が実際に届くようになる**まで Promise で待てるようにする。
+ * 固定 sleep で推測すると、初期スキャンが遅い CI で書き込みが初期ファイル扱い
+ * (ignoreInitial) になり取りこぼされる (Issue #45)。
+ *
+ * **初期スキャン完了 (onReady) だけでは足りない (Issue #138)。** 目印のファイルを書き換え、
+ * その通知が来るまで待つ（理由は {@link writeUntilNotified}）。
  */
 function startWatcher(
   root: string,
   onChange: ChangeListener,
   options: WatcherOptions = {},
 ): { handle: WatcherHandle; ready: Promise<void> } {
-  let resolveReady: () => void = () => {};
-  const ready = new Promise<void>((res) => {
-    resolveReady = res;
-  });
-  const handle = createWatcher(root, onChange, { ...options, onReady: () => resolveReady() });
+  const probe = join(root, PROBE_FILE);
+  writeFileSync(probe, "");
+  let isScanned = false;
+  let isDelivering = false;
+  const handle = createWatcher(
+    root,
+    (path, kind) => {
+      if (path === PROBE_FILE) isDelivering = true;
+      else onChange(path, kind);
+    },
+    {
+      ...options,
+      onReady: () => {
+        isScanned = true;
+      },
+    },
+  );
+  const ready = waitForFs(() => isScanned).then(() =>
+    writeUntilNotified(probe, () => isDelivering),
+  );
   return { handle, ready };
 }
 
@@ -669,20 +694,11 @@ describe("createWatcher — chokidar 統合 (実ファイル監視)", () => {
  * 取りこぼしは**タイミング次第**なので、1 回だけ試すテストは**壊れた状態でも
  * 5 回に 1 回は通る**。だから **N 回中 N 回**を見る。
  *
- * 実測（`scripts/probe-watcher-atomic.ts`、tmpfs / 20 試行 × 昇降 2 パス）:
- *
- * | 間隔 | `change` の発火 |
- * |---|---|
- * | 0ms（修正前の `writeFileAtomic`） | 5/40 |
- * | 1ms | 33/40 |
- * | **{@link WATCH_GAP_MS}（5ms）** | **40/40** |
- *
  * ## ここが落ちたら
  *
- * `WATCH_GAP_MS` は **Bun の実装依存**の値（落としているのは chokidar より下の
- * `fs.watch`。Node では同条件で取りこぼさない → #138）。**`bun upgrade` のあとに
- * 落ちたら**、`scripts/probe-watcher-atomic.ts` を回して境界を測り直すこと
- * （`docs/` の表と CHANGELOG の数字もそこの出力が正本）。
+ * 取りこぼしていたのは **Bun 1.4.0 より前の `fs.watch`**（chokidar より下。#138）で、
+ * 1.4.0 以上を必須にして待ち時間を外した。**`bun upgrade` のあとに落ちたら**、
+ * `scripts/probe-watcher-atomic.ts` を回して測り直すこと。
  */
 describe("writeFileAtomic の上書きを取りこぼさない (Issue #119)", () => {
   let root: string;
@@ -703,7 +719,7 @@ describe("writeFileAtomic の上書きを取りこぼさない (Issue #119)", ()
    * `.ef/verify/issue-119/REPORT.md` に記録）。テストを別プロセス化すると起動コストと
    * flaky のリスクだけが増えるので、ここは同一プロセスで見る。
    */
-  async function detectionRate(name: string, gapMs: number | undefined, trials: number) {
+  async function detectionRate(name: string, trials: number) {
     const target = join(root, name);
     await writeFile(target, "# 初期\n");
 
@@ -714,7 +730,7 @@ describe("writeFileAtomic の上書きを取りこぼさない (Issue #119)", ()
       let hit = 0;
       for (let i = 0; i < trials; i++) {
         calls.length = 0;
-        await writeFileAtomic(target, Buffer.from(`# ${i}\n`, "utf-8"), { gapMs });
+        await writeFileAtomic(target, Buffer.from(`# ${i}\n`, "utf-8"));
         // debounce(80ms) + 配送を超える猶予。届かない試行はここを使い切る
         await wait(DEBOUNCE_MARGIN_MS);
         if (calls.includes(name)) hit++;
@@ -725,41 +741,9 @@ describe("writeFileAtomic の上書きを取りこぼさない (Issue #119)", ()
     }
   }
 
-  test("既定の間隔なら 10 回中 10 回届く", async () => {
-    expect(await detectionRate("atomic.md", undefined, 10)).toBe(10);
+  test("10 回中 10 回届く", async () => {
+    expect(await detectionRate("atomic.md", 10)).toBe(10);
   }, 30_000);
-
-  /**
-   * **「間隔 0 なら取りこぼす」を自動テストにはしない。**
-   *
-   * 取りこぼしは確率的なので、遅いマシンでは syscall のあいだに 2ms 経ってしまい
-   * **偶然 10/10 届いて落ちる**。このリポジトリは watcher の結合テストが macOS でだけ
-   * 間欠 fail した既往があり、そこへ確率的な negative control を足すのは割に合わない。
-   * **修正前の再現は変異テスト**（`WATCH_GAP_MS` を 0 にして上の 10/10 が落ちることを
-   * 確認）で見て、レポートに残す。
-   *
-   * 代わりにここでは、**間隔が実際に効いていること**を決定的に固定する。
-   */
-  test("gapMs のぶんだけ待ってから rename する", async () => {
-    const target = join(root, "gap.md");
-    await writeFile(target, "# 初期\n");
-
-    const gapMs = 200;
-    const t0 = Date.now();
-    await writeFileAtomic(target, Buffer.from("# 待つ\n", "utf-8"), { gapMs });
-    const waited = Date.now() - t0;
-
-    // 待っていなければ数 ms で終わる。**下限だけを見る**（上限を見ると負荷で落ちる）。
-    // **閾値ちょうどにしない** —— タイマが 1ms 早発する実装でも落ちないよう 1 割引く
-    expect(waited).toBeGreaterThanOrEqual(gapMs * 0.9);
-    expect(await readFile(target, "utf8")).toBe("# 待つ\n");
-  });
-
-  test("WATCH_GAP_MS は実測の境界 (2ms) の 2 倍以上ある", () => {
-    // **境界ちょうど (2) を通してはいけない。** ぎりぎりだと、負荷や FS が変わったときに
-    // 黙って取りこぼしへ戻る。2 倍を下限にする
-    expect(WATCH_GAP_MS).toBeGreaterThanOrEqual(4);
-  });
 });
 
 describe("toChokidarDepth (Issue #44)", () => {

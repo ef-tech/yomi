@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { printStartupBanner } from "../src/banner.ts";
+import { describeUnsupportedBun, isSupportedBun } from "../src/bun-version.ts";
 import {
   type CliOptions,
   type DownOptions,
@@ -61,6 +62,11 @@ async function main() {
 }
 
 async function runUp(options: CliOptions) {
+  if (!isSupportedBun(process.versions.bun)) {
+    console.error(`エラー: ${describeUnsupportedBun(process.versions.bun)}`);
+    process.exit(1);
+  }
+
   const rootDir = process.cwd();
   // ポートは親側で確定させる。子に自動探索させると親が実ポートを知れず、
   // レジストリに書けない (= down / list から辿れない)。

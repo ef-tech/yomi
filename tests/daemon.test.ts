@@ -3,6 +3,7 @@ import { realpathSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { HELP_TEXT } from "../src/cli.ts";
 import {
   assertPortIsFree,
   describeNoStopTarget,
@@ -28,6 +29,7 @@ import { DEFAULT_START_PORT, findAvailablePort } from "../src/port.ts";
 import { processStartedAt } from "../src/util/proc-start.ts";
 
 const ENTRY = join(import.meta.dir, "..", "bin", "yomi.ts");
+const OLD_BUN = join(import.meta.dir, "helpers", "old-bun.ts");
 
 function record(overrides: Partial<InstanceRecord> = {}): InstanceRecord {
   return {
@@ -128,9 +130,10 @@ interface CliResult {
 
 async function runCli(
   args: string[],
-  opts: { cwd: string; state: string; env?: Record<string, string> },
+  opts: { cwd: string; state: string; env?: Record<string, string>; preload?: string },
 ): Promise<CliResult> {
-  const proc = Bun.spawn([process.execPath, ENTRY, ...args], {
+  const preload = opts.preload ? ["--preload", opts.preload] : [];
+  const proc = Bun.spawn([process.execPath, ...preload, ENTRY, ...args], {
     cwd: opts.cwd,
     env: { ...process.env, XDG_STATE_HOME: opts.state, ...opts.env },
     stdout: "pipe",
@@ -394,6 +397,79 @@ describe("バックグラウンド起動 → 停止 (結合)", () => {
       const down = await runCli(["down"], { cwd: workDir, state: stateDir });
       expect(down.code).toBe(0);
       expect(down.stdout).toContain("停止対象がありません");
+    },
+    INTEGRATION_TIMEOUT_MS,
+  );
+});
+
+describe("古い Bun で動かしたとき (結合・Issue #138)", () => {
+  let workDir: string;
+  let stateDir: string;
+  let paths: RegistryPaths;
+
+  beforeEach(async () => {
+    workDir = await mkdtemp(join(tmpdir(), "yomi-old-bun-work-"));
+    stateDir = await mkdtemp(join(tmpdir(), "yomi-old-bun-state-"));
+    paths = resolvePaths({ XDG_STATE_HOME: stateDir });
+    await writeFile(join(workDir, "README.md"), "# テスト\n", "utf8");
+  });
+
+  afterEach(async () => {
+    for (const rec of await readInstances(paths)) {
+      if (isAlive(rec.pid)) process.kill(rec.pid, "SIGKILL");
+    }
+    await rm(workDir, { recursive: true, force: true });
+    await rm(stateDir, { recursive: true, force: true });
+  });
+
+  const oldBun = () => ({ cwd: workDir, state: stateDir, preload: OLD_BUN });
+
+  test.each([[[]], [["up"]], [["up", "-d"]]])(
+    "%j はサーバを起動せず、更新方法を案内して終わる",
+    async (command) => {
+      const port = await findAvailablePort("127.0.0.1", 39650);
+      const result = await runCli([...command, "--no-open", "--port", String(port)], oldBun());
+
+      expect(result.code).toBe(1);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toContain("Bun 1.4.0 以上が必要です");
+      expect(result.stderr).toContain("今の版: 1.3.12");
+      expect(result.stderr).toContain("bun upgrade");
+      expect(await readInstances(paths)).toEqual([]);
+      await expect(fetch(`http://127.0.0.1:${port}/`)).rejects.toThrow();
+    },
+    INTEGRATION_TIMEOUT_MS,
+  );
+
+  test(
+    "--help は今までどおり出る",
+    async () => {
+      const result = await runCli(["--help"], oldBun());
+      expect(result.code).toBe(0);
+      expect(result.stdout).toBe(`${HELP_TEXT}\n`);
+    },
+    INTEGRATION_TIMEOUT_MS,
+  );
+
+  test(
+    "動いている yomi を list で見つけ、down で止められる",
+    async () => {
+      const port = await findAvailablePort("127.0.0.1", 39650);
+      const up = await runCli(["up", "-d", "--port", String(port)], {
+        cwd: workDir,
+        state: stateDir,
+      });
+      expect(up.code).toBe(0);
+      const [running] = await readInstances(paths);
+
+      const list = await runCli(["list"], oldBun());
+      expect(list.code).toBe(0);
+      expect(list.stdout).toContain(String(port));
+
+      const down = await runCli(["down"], oldBun());
+      expect(down.code).toBe(0);
+      expect(down.stdout).toContain("yomi を停止しました");
+      expect(isAlive(running?.pid ?? 0)).toBe(false);
     },
     INTEGRATION_TIMEOUT_MS,
   );

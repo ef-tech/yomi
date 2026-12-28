@@ -1,46 +1,14 @@
 import { randomBytes } from "node:crypto";
 import { chmod, rename as fsRename, open, rm, stat } from "node:fs/promises";
 
-/**
- * 一時ファイルの作成から `rename` までに空ける間隔 (Issue #119)。
- *
- * **実測の境界は 1ms と 2ms のあいだ**（`scripts/probe-watcher-atomic.ts`。
- * Linux / tmpfs / **Bun 1.3.12**）。境界ぎりぎりに置くと、負荷や FS が変わったときに
- * 黙って取りこぼしへ戻るので **余裕を持たせて 5ms** にしてある。
- *
- * ## 依存しているのは Bun の版（chokidar ではない）
- *
- * chokidar を通さず素の `node:fs` の `watch` だけで測ると:
- *
- * | 間隔 | Bun 1.3.12 | Node 25.6.1 |
- * |---|---|---|
- * | **0ms** | **0/10** | **10/10** |
- * | 1ms | 8/10 | 10/10 |
- * | 2ms 以上 | 10/10 | 10/10 |
- *
- * **Bun の `fs.watch` が `rename` の通知を落としている。** `package.json` の
- * `engines.bun` は幅を持たせてあるので、**`bun upgrade` のあとにこの値を疑うこと**
- * （chokidar の版ではない）。上流への報告と、直ったら外す話は **#138**。
- *
- * `tests/watcher.test.ts` の発火率テストが、変わったときに落ちる。
- */
-export const WATCH_GAP_MS = 5;
-
-/** {@link writeFileAtomic} の注入点。**どちらもテスト用**で、本番は既定のまま使う。 */
+/** {@link writeFileAtomic} の注入点。**テスト用**で、本番は既定のまま使う。 */
 export interface WriteFileAtomicOptions {
   /**
    * `fs.rename` 相当。**差し替えて EXDEV / EACCES を再現する**ための注入点
    * (`src/network.ts` の `readInterfaces` と同じ作法)。
    */
   rename?: typeof fsRename;
-  /**
-   * rename の直前に空ける間隔。**0 にして取りこぼしを再現する**ための注入点で、
-   * 既定は {@link WATCH_GAP_MS}。
-   */
-  gapMs?: number;
 }
-
-const sleep = (ms: number) => (ms > 0 ? new Promise((r) => setTimeout(r, ms)) : Promise.resolve());
 
 /**
  * 一時ファイルへ書いてから rename する、原子的なファイル書き込み (Issue #101)。
@@ -73,33 +41,11 @@ const sleep = (ms: number) => (ms > 0 ? new Promise((r) => setTimeout(r, ms)) : 
  * 既定で作られるので **0600 のファイルが保存のたびに 0664 へ緩む**（実測）。
  * 所有者は非特権では引き継げないため、対象が別ユーザ所有のときは呼び出し元の所有になる。
  *
- * ## ファイル監視がこの経路の上書きを取りこぼしていた (Issue #119)
+ * ## ファイル監視との関係 (Issue #119 / #138)
  *
- * **inode の差し替えとは別の問題。** 効くのは **write と rename の間隔**で、
- * 空けないと **chokidar が対象ファイルのイベントを 1 件も出さない**
- * （`change` だけでなく `add` も来ないので、ツリー再取得でも拾われない）。
- *
- * 自分の保存は `saveMark` が抑止するので実害はないが、**同じディレクトリを開いた
- * 別インスタンス**には届かず、編集が反映されないままになる。
- *
- * **{@link WATCH_GAP_MS} だけ待って解消した。** watcher 側では直せない ——
- * **落としているのは chokidar より下の Bun の `fs.watch`** なので、
- * `atomic: false` / `alwaysStat` / `awaitWriteFinish` は**イベントが届いて初めて動く**
- * 分岐であり触れる余地がない（実測でも改善しない）。効くのは `usePolling` だけで、
- * それは `fs.watchFile` に分岐して **`fs.watch` を経路から外す**から。
- *
- * ポーリングは**アイドル時の CPU が 5,000 ファイルで 7 倍**になり、ファイル数に比例する
- * （計測は `scripts/probe-watcher-poll-cost.ts`）。**保存 1 回あたり数 ms** のほうが安い。
- *
- * **計測の正本は `scripts/probe-watcher-atomic.ts`。** 条件つきの表はそこの出力と
- * Issue #119 にあり、ここには載せない（3 か所に置くと必ず片方が古くなる ——
- * それがこの記述を 2 度書き直す羽目になった原因）。**数字を疑ったら回して測り直すこと。**
- *
- * **機構は未特定。** 分かっているのは「間隔を空ければ取りこぼさない」という観測だけで、
- * chokidar のどの仕組みが効いているかは検証していない。
- *
- * **残る限界: yomi 以外が同じ速さで temp + rename すると、やはり取りこぼす。**
- * 外部エディタは保存に要する時間から境界を優に超えると考えられるが、測っていない。
+ * Bun 1.4.0 より前の `fs.watch` は、write と rename が近すぎると対象ファイルのイベントを
+ * 落としていた（chokidar ではなく Bun の不具合）。rename の直前に 5ms 待って避けていたが、
+ * **1.4.0 以上を必須にして待ちを外した**。計測の正本は `scripts/probe-watcher-atomic.ts`。
  *
  * @param target 書き込み先
  * @param data 書き込む内容
@@ -111,13 +57,13 @@ export async function writeFileAtomic(
   data: Buffer | string,
   options: WriteFileAtomicOptions = {},
 ): Promise<void> {
-  const { rename = fsRename, gapMs = WATCH_GAP_MS } = options;
+  const { rename = fsRename } = options;
   // **同じディレクトリに置く。** `rename` が原子的なのは同一ファイルシステム内だけで、
   // `/tmp` に置くとマウントが分かれている環境で EXDEV になる。
   // **拡張子は `.tmp`** —— yomi 側が Markdown 拡張子で絞る (`src/watcher.ts` の `emit`) ので、
   // 一時ファイルの作成・削除は `onChange` に出ない。**chokidar 自体は `.tmp` も監視している**
   // （chokidar 自身の temp 除外は `atomic` 既定時の `*.sw[px]` / `*~` / `.subl*.tmp` だけで、
-  // この命名は当たらない）ので、上の「取りこぼし」の話とは層が違う。
+  // この命名は当たらない）ので、上のファイル監視の話とは層が違う。
   // **名前を変えるならその除外に当たらないか確かめること。**
   // **名前は暗号学的乱数**。`Math.random()` だと予測できるので、他ユーザも書けるディレクトリで
   // 先回りして symlink を置かれる余地が残る。
@@ -140,9 +86,6 @@ export async function writeFileAtomic(
       .catch(() => null);
     if (mode !== null) await chmod(temp, mode);
 
-    // **rename の直前に待つ (Issue #119)。** 空けないと chokidar が対象ファイルの
-    // イベントを 1 件も出さず、同じディレクトリを開いた別インスタンスに届かない
-    await sleep(gapMs);
     await rename(temp, target);
   } catch (err) {
     // **後始末の失敗で原因を隠さない。** `rm` は `force: true` でも EACCES 等では throw するので、
