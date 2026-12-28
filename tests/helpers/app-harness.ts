@@ -236,6 +236,7 @@ export interface BootOptions {
   treeGen?: number | null;
   /** 起動時 (init の /api/tree・/api/file) から効く応答差し替え */
   intercept?: FetchInterceptor;
+  isHeldAtBoot?: (url: string, method: string) => boolean;
 }
 
 export interface AppHarness {
@@ -258,6 +259,7 @@ export interface AppHarness {
   /** 応答の差し替えフック */
   intercept: FetchInterceptor | null;
   holdResponses(isHeld: (url: string, method: string) => boolean): () => Promise<void>;
+  respondAtBoot(): Promise<void>;
   /** pushState / replaceState の記録 */
   historyCalls: HistoryCall[];
   /** window.confirm の戻り値 */
@@ -719,6 +721,17 @@ export async function bootApp(options: BootOptions = {}): Promise<AppHarness> {
 
   type Hold = { isHeld: (url: string, method: string) => boolean; waiting: (() => void)[] };
   const holds: Hold[] = [];
+  const holdResponses = (isHeld: Hold["isHeld"]) => {
+    const waiting: Hold["waiting"] = [];
+    holds.unshift({ isHeld, waiting });
+    return async () => {
+      const respond = waiting.shift();
+      if (!respond) throw new Error("止めている応答がありません");
+      respond();
+      await flush(6);
+    };
+  };
+  const respondAtBoot = holdResponses(options.isHeldAtBoot ?? (() => false));
   const fakeFetch = async (input: unknown, init?: RequestInit): Promise<Response> => {
     const response = await answer(input, init);
     const hold = holds.find(({ isHeld }) => isHeld(String(input), init?.method ?? "GET"));
@@ -839,16 +852,8 @@ export async function bootApp(options: BootOptions = {}): Promise<AppHarness> {
     set intercept(fn: FetchInterceptor | null) {
       state.intercept = fn;
     },
-    holdResponses: (isHeld) => {
-      const waiting: Hold["waiting"] = [];
-      holds.unshift({ isHeld, waiting });
-      return async () => {
-        const respond = waiting.shift();
-        if (!respond) throw new Error("止めている応答がありません");
-        respond();
-        await harness.flush(6);
-      };
-    },
+    holdResponses,
+    respondAtBoot,
     historyCalls,
     get confirmResult() {
       return state.confirmResult;

@@ -367,6 +367,33 @@ export function createTree(ctx) {
     ctx.quickOpen.syncPaths(root);
   }
 
+  let lastLoadId = 0;
+  let shownLoadId = 0;
+  let connectionId = 0;
+
+  /** @returns {Promise<void>} */
+  async function loadTree() {
+    const loadId = ++lastLoadId;
+    const startedConnectionId = connectionId;
+    const startedGen = state.treeGen;
+    const { root, gen } = await fetchTree();
+
+    const isOldConnection = startedConnectionId !== connectionId;
+    if (isOldConnection && shownLoadId > 0) return;
+    if (loadId < shownLoadId) return;
+    const hasChanged = state.treeGen !== startedGen;
+    if (hasChanged && gen !== null && state.treeGen !== null && gen < state.treeGen) return;
+
+    renderTree(root, isOldConnection ? null : gen);
+    shownLoadId = loadId;
+  }
+
+  /** @returns {void} */
+  function startNewConnection() {
+    connectionId++;
+    state.treeGen = null;
+  }
+
   /**
    * `tree` 通知の差分を手元のツリーへ適用して、**変わったディレクトリだけ**描き直す
    * (Issue #126)。
@@ -566,8 +593,7 @@ export function createTree(ctx) {
       // 自己保存マークで watcher は発火しないため、自分でツリーを更新する。
       // **版も一緒に控える (Issue #126)** —— 作成でサーバの版は進んでいるので、
       // ここで拾い直さないと次の差分が「取りこぼし」に見えて全量を引き直す
-      const { root, gen } = await fetchTree();
-      renderTree(root, gen);
+      await loadTree();
       const moved = await ctx.document.navigateTo(created.path, { history: "push" });
       if (!moved) {
         // 編集中に破棄をキャンセルした等で遷移がブロックされた場合、ファイルは
@@ -694,8 +720,7 @@ export function createTree(ctx) {
    * @returns {Promise<void>}
    */
   async function afterDelete(path) {
-    const { root, gen } = await fetchTree();
-    renderTree(root, gen);
+    await loadTree();
 
     // **配下を開いていたときも当てはまる** (ディレクトリごと消したケース)
     if (!isShowing(path)) {
@@ -742,7 +767,8 @@ export function createTree(ctx) {
   }
 
   return {
-    renderTree,
+    loadTree,
+    startNewConnection,
     applyTreeChange,
     wireTreeToolbar,
     updateTreeToolbarState,

@@ -100,8 +100,9 @@ export async function fetchJson(url, options) {
 /**
  * ツリーを版つきで取得する (Issue #126)。
  *
- * **取得を 1 か所にまとめる。** `/api/tree` は初回起動・再接続・新規作成の 3 経路から
- * 引かれる。どこか 1 つでも版を控え忘れると、**そこから先の差分がすべて捨てられる**
+ * **取得を 1 か所にまとめる。** `/api/tree` は初回起動・再接続・新規作成・削除・
+ * 除外設定の保存から、`loadTree`（`app-tree.js`）を通して引かれる。
+ * どこか 1 つでも版を控え忘れると、**そこから先の差分がすべて捨てられる**
  * （版が合わないので毎回全量へ逃げる）ことになり、しかも動きは正しいので気づけない。
  *
  * @returns {Promise<{ root: import("./api-types.js").TreeNode, gen: number | null }>}
@@ -297,7 +298,7 @@ export function createState() {
      * @type {number | null}
      * `treeData` の版 (Issue #126)。`/api/tree` の `X-Yomi-Tree-Gen` ヘッダで受け取る。
      * 差分通知の版が「これ + 1」でなければ**取りこぼしている**ので全量へ逃げる。
-     * `null` は版を知らない状態（ヘッダを返さない古いサーバ・取得前）。
+     * `null` は版を知らない状態（ヘッダを返さない古いサーバ・取得前・つなぎ直した直後）。
      */
     treeGen: null,
     /** @type {string | null} 現在表示中のファイル path */

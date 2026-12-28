@@ -8,7 +8,7 @@
  * 冒頭を参照)。
  */
 
-import { errorText, fetchJson, fetchTree } from "./app-context.js";
+import { errorText, fetchJson } from "./app-context.js";
 import { t } from "./i18n.js";
 
 const WS_RETRY_INITIAL = 500;
@@ -134,8 +134,7 @@ export function createWebSocketClient(ctx) {
    */
   async function refreshTree() {
     try {
-      const { root, gen } = await fetchTree();
-      ctx.tree.renderTree(root, gen);
+      await ctx.tree.loadTree();
       afterTreeUpdate();
     } catch (err) {
       ctx.setStatus("error", t("status.treeFetchFailed", { msg: errorText(err) }));
@@ -160,7 +159,10 @@ export function createWebSocketClient(ctx) {
 
     ws.addEventListener("open", () => {
       retryDelay = WS_RETRY_INITIAL;
-      if (connectedOnce) void refreshTree();
+      if (connectedOnce) {
+        ctx.tree.startNewConnection();
+        void refreshTree();
+      }
       connectedOnce = true;
     });
 

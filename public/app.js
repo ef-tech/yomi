@@ -5,7 +5,6 @@ import {
   createStatus,
   errorText,
   fetchJson,
-  fetchTree,
   LANG_MODES,
   MOBILE_MEDIA_QUERY,
   restorePreferences,
@@ -136,11 +135,10 @@ async function init() {
   try {
     // **版も受け取る (Issue #126)。** これが初期値になり、以降の `tree` 通知を
     // 差分で当てられるかどうかの基準になる
-    const { root: tree, gen } = await fetchTree();
-    ctx.tree.renderTree(tree, gen);
+    await ctx.tree.loadTree();
     setStatus("ok", t("status.fileCount", { count: state.fileButtons.size }));
 
-    const initial = ctx.document.chooseInitialFile(tree);
+    const initial = state.treeData && ctx.document.chooseInitialFile(state.treeData);
     if (initial) {
       // URL に `#見出し` があれば scroll 対象として渡す（deep-link 復元）
       const hash = getHashFromUrl();
