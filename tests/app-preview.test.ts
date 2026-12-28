@@ -339,6 +339,333 @@ describe("目次 (TOC)", () => {
   });
 });
 
+describe("スマホ幅で目次の見出しを押す (Issue #191)", () => {
+  const files = (): Record<string, FakeFile> => {
+    const base = headingFixture().files["README.md"];
+    if (!base) throw new Error("fixture が無い");
+    return {
+      "README.md": {
+        ...base,
+        html: `<pre class="mermaid">graph TD</pre>${base.html}<a href="#h-1">章へ</a>`,
+      },
+      "docs/guide.md": { raw: "# 節", html: '<h2 id="h-2">別の節</h2>', sha: "sha-g" },
+    };
+  };
+  const bootMobile = (storage: Record<string, string> = {}) =>
+    boot({ files: files(), mobile: true, storage });
+  const viewMode = () => h.el("content-body").dataset.mode;
+  const isTocOpen = () => !h.el("toc-panel").hidden;
+  const topbar = () => h.q(".topbar");
+
+  async function tapHeading(text: string) {
+    const entry = h.qa("#toc-list .toc-entry").find((el) => el.textContent === text);
+    if (!entry) throw new Error(`目次に「${text}」がありません`);
+    h.scrollIntoViewCalls.length = 0;
+    h.click(entry);
+    await h.flush();
+  }
+
+  function blockDrawing() {
+    let finish = () => {};
+    mermaidStub.untilRunFinishes = new Promise((resolve) => {
+      finish = () => {
+        mermaidStub.untilRunFinishes = null;
+        resolve();
+      };
+    });
+    return () => finish();
+  }
+
+  function expectJumpedTo(id: string) {
+    expect(h.scrollIntoViewCalls).toEqual([
+      { id, options: { behavior: "smooth", block: "start" } },
+    ]);
+  }
+
+  test("目次を閉じて移動し、閉じた状態を覚える。もう一度開ける", async () => {
+    h = await bootMobile();
+    h.click(h.el("toc-btn"));
+    await tapHeading("節");
+    expect(isTocOpen()).toBe(false);
+    expect(h.el("toc-btn").getAttribute("aria-pressed")).toBe("false");
+    expect(h.storageValue(TOC_VISIBLE_KEY)).toBe("false");
+    expectJumpedTo("h-2");
+
+    h.click(h.el("toc-btn"));
+    expect(isTocOpen()).toBe(true);
+  });
+
+  test("展開を押しただけでは閉じず、展開して出した見出しを押すと閉じる", async () => {
+    h = await bootMobile();
+    h.click(h.el("toc-btn"));
+    h.click(h.el("toc-expand-toggle"));
+    await h.flush();
+    expect(isTocOpen()).toBe(true);
+
+    await tapHeading("細目");
+    expect(isTocOpen()).toBe(false);
+    expect(h.scrollIntoViewCalls).toHaveLength(1);
+  });
+
+  test("PC 幅では、押しても開いたまま", async () => {
+    h = await boot({ files: files() });
+    h.click(h.el("toc-btn"));
+    await tapHeading("節");
+    expect(isTocOpen()).toBe(true);
+    expectJumpedTo("h-2");
+  });
+
+  test("開いたあとに幅が変わったら、押した時点の幅で決める", async () => {
+    h = await boot({ files: files() });
+    h.click(h.el("toc-btn"));
+    h.setMobile(true);
+    await tapHeading("節");
+    expect(isTocOpen()).toBe(false);
+
+    h.click(h.el("toc-btn"));
+    h.setMobile(false);
+    await tapHeading("節");
+    expect(isTocOpen()).toBe(true);
+  });
+
+  for (const [label, storage, open] of [
+    ["MD 表示から開いた", { [VIEW_KEY]: "md" }, true],
+    ["MD 表示で開いたまま再読み込みした", { [VIEW_KEY]: "md", [TOC_VISIBLE_KEY]: "true" }, false],
+  ] as const) {
+    test(`${label}ときは、プレビューのまま図を描いてから移動し、保存してある表示は MD のまま`, async () => {
+      h = await bootMobile(storage);
+      if (open) h.click(h.el("toc-btn"));
+      await h.flush();
+      expect(isTocOpen()).toBe(true);
+      const finish = blockDrawing();
+      topbar().classList.add("is-hidden");
+
+      await tapHeading("節");
+      expect(isTocOpen()).toBe(false);
+      expect(viewMode()).toBe("preview");
+      expect(topbar().classList.contains("is-hidden")).toBe(false);
+      expect(mermaidStub.runCalls.length).toBeGreaterThan(0);
+      expect(h.scrollIntoViewCalls).toHaveLength(0);
+
+      finish();
+      await h.flush();
+      expectJumpedTo("h-2");
+      expect(h.storageValue(VIEW_KEY)).toBe("md");
+      expect(h.storageValue(TOC_VISIBLE_KEY)).toBe("false");
+
+      h.click(h.el("toc-btn"));
+      h.click(h.el("toc-close"));
+      expect(viewMode()).toBe("preview");
+    });
+  }
+
+  test("目次を開いたときに始めた図の描画が終わる前に押しても、描き終わってから移動する", async () => {
+    h = await bootMobile({ [VIEW_KEY]: "md" });
+    const finish = blockDrawing();
+    h.click(h.el("toc-btn"));
+    mermaidStub.untilRunFinishes = null;
+
+    await tapHeading("節");
+    expect(isTocOpen()).toBe(false);
+    expect(h.scrollIntoViewCalls).toHaveLength(0);
+
+    finish();
+    await h.flush();
+    expectJumpedTo("h-2");
+  });
+
+  test("プレビュー表示から押したときは、隠れている上部のバーを出さず、図も描き直さない", async () => {
+    h = await bootMobile();
+    h.click(h.el("toc-btn"));
+    topbar().classList.add("is-hidden");
+    const before = mermaidStub.runCalls.length;
+    await tapHeading("節");
+    expect(topbar().classList.contains("is-hidden")).toBe(true);
+    expect(mermaidStub.runCalls).toHaveLength(before);
+  });
+
+  test("図が描けなくても移動する", async () => {
+    h = await bootMobile({ [VIEW_KEY]: "md", [TOC_VISIBLE_KEY]: "true" });
+    mermaidStub.failNextRun = true;
+    await tapHeading("節");
+    expectJumpedTo("h-2");
+  });
+
+  test("図を描いている間に別の見出しを押したら、あとから押した見出しだけへ移動する", async () => {
+    h = await bootMobile({ [VIEW_KEY]: "md", [TOC_VISIBLE_KEY]: "true" });
+    const finish = blockDrawing();
+    await tapHeading("章");
+    h.click(h.el("toc-btn"));
+    await tapHeading("節");
+    finish();
+    await h.flush(4);
+    expectJumpedTo("h-2");
+  });
+
+  const openFile = async (path: string) => {
+    h.click(h.treeItem(path));
+    await h.flush(4);
+  };
+  function clickPageLinkWithoutPopstate() {
+    const link = h.q('#preview a[href="#h-1"]');
+    link.addEventListener("click", (ev) => ev.preventDefault());
+    h.click(link);
+  }
+  const interruptions: [string, () => unknown, (() => unknown)?][] = [
+    ["目次を開き直し", () => h.click(h.el("toc-btn")), () => h.click(h.el("toc-close"))],
+    [
+      "編集を始め",
+      () => h.click(h.el("edit-btn")),
+      () => {
+        h.click(h.el("discard-btn"));
+        h.click(h.el("toc-btn"));
+        h.click(h.el("toc-close"));
+      },
+    ],
+    [
+      "MD 表示に変え",
+      () => h.click(h.q('.view-toggle-btn[data-mode="md"]')),
+      () => h.click(h.q('.view-toggle-btn[data-mode="preview"]')),
+    ],
+    ["別のファイルを開い", () => openFile("docs/guide.md"), () => openFile("README.md")],
+    ["本文を指で動かし", () => h.el("preview").dispatchEvent(new h.window.Event("touchmove"))],
+    ["本文をホイールで動かし", () => h.el("preview").dispatchEvent(new h.window.Event("wheel"))],
+    ["本文のページ内リンクを押し", () => clickPageLinkWithoutPopstate()],
+  ];
+  for (const [what, act, undo] of interruptions) {
+    for (const returns of undo ? [false, true] : [false]) {
+      test(`図を描いている間に${what}たら、${returns ? "元に戻しても" : ""}移動しない`, async () => {
+        h = await bootMobile({ [VIEW_KEY]: "md", [TOC_VISIBLE_KEY]: "true" });
+        const finish = blockDrawing();
+        await tapHeading("節");
+        await act();
+        await h.flush();
+        if (returns) await undo?.();
+        finish();
+        await h.flush(4);
+        expect(h.scrollIntoViewCalls).toHaveLength(0);
+      });
+    }
+  }
+
+  function holdResponses() {
+    let respond = () => {};
+    const responded = new Promise<void>((resolve) => {
+      respond = resolve;
+    });
+    const { fetch } = globalThis;
+    globalThis.fetch = (async (...args: Parameters<typeof fetch>) => {
+      await responded;
+      return fetch(...args);
+    }) as typeof fetch;
+    return () => respond();
+  }
+
+  const goBackTo = (path: string) =>
+    h.window.dispatchEvent(
+      new h.window.PopStateEvent("popstate", { state: { path, hash: null, navIndex: 0 } }),
+    );
+  for (const [how, move] of [
+    ["ツリーで別のファイルを開い", (path: string) => h.click(h.treeItem(path))],
+    ["ブラウザの「戻る」で別のファイルへ移っ", goBackTo],
+  ] as const) {
+    test(`図を描いている間に${how}たら、読み込み中も移った先でも移動しない`, async () => {
+      h = await bootMobile({ [VIEW_KEY]: "md", [TOC_VISIBLE_KEY]: "true" });
+      const finish = blockDrawing();
+      await tapHeading("節");
+      const respond = holdResponses();
+      move("docs/guide.md");
+      finish();
+      await h.flush(4);
+      expect(h.el("current-path").textContent).toBe("README.md");
+      expect(h.scrollIntoViewCalls).toHaveLength(0);
+
+      respond();
+      await h.flush(6);
+      expect(h.el("current-path").textContent).toBe("docs/guide.md");
+      expect(h.scrollIntoViewCalls).toHaveLength(0);
+    });
+  }
+
+  test("別のファイルの読み込み中に見出しを押しても、移った先では移動しない", async () => {
+    h = await bootMobile({ [VIEW_KEY]: "md", [TOC_VISIBLE_KEY]: "true" });
+    const finish = blockDrawing();
+    const respond = holdResponses();
+    h.click(h.treeItem("docs/guide.md"));
+    await tapHeading("節");
+    respond();
+    await h.flush(6);
+    expect(h.el("current-path").textContent).toBe("docs/guide.md");
+    finish();
+    await h.flush(4);
+    expect(h.scrollIntoViewCalls).toHaveLength(0);
+  });
+
+  test("図の描画がいつまでも終わらないときは、待つのをやめて移動する", async () => {
+    h = await bootMobile({ [VIEW_KEY]: "md", [TOC_VISIBLE_KEY]: "true" });
+    blockDrawing();
+    await tapHeading("章");
+    expect(h.scrollIntoViewCalls).toHaveLength(0);
+    await Bun.sleep(2100);
+    expectJumpedTo("h-1");
+
+    h.click(h.el("toc-btn"));
+    await tapHeading("節");
+    expectJumpedTo("h-2");
+  });
+
+  test("プレビュー表示から押したときは、図の描画を待たない", async () => {
+    h = await bootMobile();
+    blockDrawing();
+    h.ws.emit({ type: "changed", path: "README.md" });
+    await h.flush(4);
+    h.click(h.el("toc-btn"));
+    await tapHeading("節");
+    expectJumpedTo("h-2");
+  });
+
+  test("前に開いていたファイルの図の描画は待たない", async () => {
+    h = await bootMobile({ [VIEW_KEY]: "md", [TOC_VISIBLE_KEY]: "true" });
+    blockDrawing();
+    await tapHeading("章");
+    await openFile("docs/guide.md");
+    h.click(h.el("toc-btn"));
+    await tapHeading("別の節");
+    expectJumpedTo("h-2");
+
+    await openFile("README.md");
+    h.click(h.q('.view-toggle-btn[data-mode="md"]'));
+    await openFile("docs/guide.md");
+    h.click(h.el("toc-btn"));
+    await tapHeading("別の節");
+    expectJumpedTo("h-2");
+  });
+
+  test("図を描いている間に外で保存されたら、描き直した図も待ってから、新しい見出しへ移動する", async () => {
+    h = await bootMobile({ [VIEW_KEY]: "md", [TOC_VISIBLE_KEY]: "true" });
+    const finishFirst = blockDrawing();
+    await tapHeading("節");
+    const finishSecond = blockDrawing();
+    h.ws.emit({ type: "changed", path: "README.md" });
+    await h.flush(4);
+    finishFirst();
+    await h.flush(4);
+    expect(h.scrollIntoViewCalls).toHaveLength(0);
+    finishSecond();
+    await h.flush(4);
+    expectJumpedTo("h-2");
+  });
+
+  test("見出しを押さずに閉じたときは、今までどおり MD 表示へ戻る", async () => {
+    h = await bootMobile({ [VIEW_KEY]: "md" });
+    h.click(h.el("toc-btn"));
+    expect(viewMode()).toBe("preview");
+    h.keydown(h.document, { key: "Escape" });
+    expect(isTocOpen()).toBe(false);
+    expect(viewMode()).toBe("md");
+  });
+});
+
 describe("タスクリストのチェック", () => {
   // 保存に成功するとハーネスのフェイクサーバが files を書き換えるため、
   // テスト間で共有すると 2 件目以降のチェックボックスが消える。毎回作り直す。
