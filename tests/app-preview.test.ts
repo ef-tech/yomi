@@ -641,6 +641,27 @@ describe("タスクリストのチェックで表示を作り直さない", () =
     expect(h.el("conflict-banner").hidden).toBe(false);
   });
 
+  test("途中まで保存できたところで他のエディタが元の内容へ戻していたら、戻ったときに元の内容を見せる", async () => {
+    h = await bootTasks();
+    const original = { ...h.files["README.md"] } as (typeof h.files)[string];
+    const saves = holdSaves();
+    toggle(0);
+    toggle(2);
+    h.click(h.treeItem("docs/guide.md"));
+    await h.flush(6);
+    await saves.releaseNext();
+    h.files["README.md"] = original;
+    h.click(h.treeItem("README.md"));
+    await h.flush(6);
+    expect(h.el("source").textContent).toBe(TASKS);
+    expect(checks()).toEqual([false, false, true]);
+
+    await saves.releaseNext();
+    expect(h.files["README.md"]?.raw).toBe(TASKS);
+    expect(checks()).toEqual([false, false, false]);
+    expect(h.el("conflict-banner").hidden).toBe(false);
+  });
+
   test("保存待ちの間に移った先のファイルでチェックを押しても、それぞれのファイルに保存される", async () => {
     h = await bootTasks();
     const saves = holdSaves();

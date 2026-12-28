@@ -132,9 +132,10 @@ export function createDocument(ctx) {
    */
   async function loadFile(path) {
     const saves = ctx.preview.pendingTaskSaves(path);
+    const replacedBefore = saves?.replacedShas.length;
     /** @type {import("./api-types.js").FileResponse} */
     const data = await fetchJson(`/api/file?path=${encodeURIComponent(path)}`);
-    const isOutdated = saves?.replacedShas.has(data.sha);
+    const isOutdated = saves?.replacedShas.slice(replacedBefore).includes(data.sha);
     return (isOutdated && saves?.latest) || data;
   }
 

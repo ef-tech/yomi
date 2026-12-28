@@ -422,7 +422,7 @@ export function createPreview(ctx) {
    * @typedef {{ index: number, checked: boolean }} TaskToggle
    * @typedef {object} TaskSaves
    * @property {TaskToggle[]} unsaved
-   * @property {Set<string>} replacedShas
+   * @property {string[]} replacedShas
    * @property {import("./api-types.js").MarkdownFileResponse | null} latest
    * @property {Promise<boolean>} finished
    */
@@ -464,7 +464,7 @@ export function createPreview(ctx) {
     /** @type {TaskSaves} */
     const saves = {
       unsaved: [toggle],
-      replacedShas: new Set(),
+      replacedShas: [],
       latest: null,
       finished: Promise.resolve(true),
     };
@@ -496,7 +496,7 @@ export function createPreview(ctx) {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         });
-        if (sha) replacedShas.add(sha);
+        if (sha) replacedShas.push(sha);
         raw = data.raw;
         sha = data.sha;
         saves.latest = data;
