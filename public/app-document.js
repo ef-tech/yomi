@@ -131,10 +131,12 @@ export function createDocument(ctx) {
    * @returns {Promise<import("./api-types.js").FileResponse>}
    */
   async function loadFile(path) {
-    await ctx.preview.pendingTaskSaves(path);
-    /** @type {import("./api-types.js").FileResponse} */
-    const data = await fetchJson(`/api/file?path=${encodeURIComponent(path)}`);
-    return data;
+    /** @returns {Promise<import("./api-types.js").FileResponse>} */
+    const read = () => fetchJson(`/api/file?path=${encodeURIComponent(path)}`);
+    const wasSaving = ctx.preview.pendingTaskSaves(path) !== null;
+    const data = await read();
+    const savedWhileReading = wasSaving && ctx.preview.pendingTaskSaves(path) === null;
+    return savedWhileReading ? read() : data;
   }
 
   /**
