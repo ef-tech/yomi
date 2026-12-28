@@ -194,6 +194,7 @@ export function createPreview(ctx) {
     // サニタイザ (#21 / #59) の許可設定を広げることになる
     ctx.codeCopy.decorate();
     ctx.imageFit.decorate();
+    wireTaskCheckboxes();
   }
 
   function renderCurrentFile() {
@@ -416,82 +417,160 @@ export function createPreview(ctx) {
   /* ===== インタラクティブ チェックボックス (Issue #17) ===== */
 
   /**
-   * @param {Event} ev
-   * @returns {Promise<void>}
+   * @typedef {{ waiting: number[], finished: Promise<boolean> }} TaskSaves
    */
-  async function onTaskCheckboxToggle(ev) {
-    const target = /** @type {HTMLInputElement | null} */ (ev.currentTarget);
-    if (!target || !state.currentPath || state.editing) {
-      // 編集モード中は disabled なので通常は届かないが、保険
-      if (target) target.checked = !target.checked;
+  /** @type {Map<string, TaskSaves>} */
+  const taskSavesByPath = new Map();
+
+  /** @returns {Promise<boolean> | null} */
+  function pendingTaskSaves() {
+    return taskSavesByPath.get(state.currentPath ?? "")?.finished ?? null;
+  }
+
+  /**
+   * @param {Event} ev
+   * @returns {void}
+   */
+  function onTaskCheckboxToggle(ev) {
+    const target = /** @type {HTMLInputElement} */ (ev.currentTarget);
+    const path = state.currentPath;
+    if (!path || state.editing) {
+      target.checked = !target.checked;
       return;
     }
 
-    const idx = Number(target.dataset.taskIndex);
-    if (!Number.isInteger(idx) || idx < 0) return;
-
-    const { body, newChecked } = toggleTaskInMarkdown(state.currentRaw, idx);
-    if (newChecked === null) {
-      // ソース上に該当タスクなし (markdown と DOM index がズレた)
-      target.checked = !target.checked; // revert
-      ctx.setStatus("error", t("status.taskLocateFailed"));
+    const index = Number(target.dataset.taskIndex);
+    const running = taskSavesByPath.get(path);
+    if (running) {
+      running.waiting.push(index);
       return;
     }
 
-    /** @type {{ path: string, body: string, baseSha?: string }} */
-    const payload = { path: state.currentPath, body };
-    if (state.currentSha) payload.baseSha = state.currentSha;
+    const waiting = [index];
+    const finished = saveTasksInOrder(path, waiting).finally(() => taskSavesByPath.delete(path));
+    taskSavesByPath.set(path, { waiting, finished });
+  }
 
-    // 再入防止: 連続クリックを 1 回分だけ受け付ける
-    target.disabled = true;
+  /**
+   * @param {string} path
+   * @param {number[]} waiting
+   * @returns {Promise<boolean>}
+   */
+  async function saveTasksInOrder(path, waiting) {
+    let raw = state.currentRaw;
+    let sha = state.currentSha;
 
-    try {
-      // 保存の応答は Markdown 専用（テキストには書き込めない。Issue #155）
-      /** @type {import("./api-types.js").MarkdownFileResponse} */
-      const data = await fetchJson("/api/file", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      // applyFile 経由で再描画: state 更新 + DOM + TOC + チェックボックス再 attach を一括
-      ctx.document.applyFile(data);
-      ctx.setStatus(
-        "ok",
-        t("status.taskUpdated", {
-          path: state.currentPath,
-          state: newChecked ? t("task.on") : t("task.off"),
-        }),
-      );
-    } catch (err) {
-      target.checked = !target.checked; // revert UI
-      target.disabled = state.editing;
-      const e = /** @type {import("./app-context.js").ApiError} */ (err);
-      if (e.status === 409 && e.payload) {
-        // **エディタの中身ではなく、チェックを反映した本文を渡す。**
-        // この経路は編集モードでないのでエディタは空
-        ctx.editor.showConflict(/** @type {any} */ (e.payload), body);
-        ctx.setStatus("error", t("status.conflict"));
-      } else {
-        ctx.setStatus("error", t("status.saveFailed", { msg: errorText(err) }));
+    for (let index = waiting.shift(); index !== undefined; index = waiting.shift()) {
+      const { body, newChecked } = toggleTaskInMarkdown(raw, index);
+      /** @type {{ path: string, body: string, baseSha?: string }} */
+      const payload = { path, body };
+      if (sha) payload.baseSha = sha;
+
+      try {
+        if (newChecked === null) throw new Error(t("status.taskLocateFailed"));
+        /** @type {import("./api-types.js").MarkdownFileResponse} */
+        const data = await fetchJson("/api/file", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        raw = data.raw;
+        sha = data.sha;
+        if (state.currentPath === path) applySavedTask(data, newChecked, waiting);
+      } catch (err) {
+        reportTaskSaveError(path, body, err);
+        return false;
       }
     }
+    return true;
+  }
+
+  /**
+   * @param {import("./api-types.js").MarkdownFileResponse} data
+   * @param {boolean} newChecked
+   * @param {number[]} waiting
+   * @returns {void}
+   */
+  function applySavedTask(data, newChecked, waiting) {
+    state.currentRaw = data.raw;
+    state.currentHtml = sanitize(data.html);
+    state.currentSha = data.sha;
+    els.source.textContent = data.raw;
+    ctx.editor.hideConflict();
+    syncTaskCheckboxes(waiting);
+    ctx.setStatus(
+      "ok",
+      t("status.taskUpdated", {
+        path: data.path,
+        state: newChecked ? t("task.on") : t("task.off"),
+      }),
+    );
+  }
+
+  /**
+   * @param {string} path
+   * @param {string} body
+   * @param {unknown} err
+   * @returns {void}
+   */
+  function reportTaskSaveError(path, body, err) {
+    if (state.currentPath !== path) {
+      ctx.setStatus("error", t("status.taskSaveFailed", { path, msg: errorText(err) }));
+      return;
+    }
+    syncTaskCheckboxes();
+    const e = /** @type {import("./app-context.js").ApiError} */ (err);
+    if (e.status === 409 && e.payload) {
+      ctx.editor.showConflict(/** @type {any} */ (e.payload), body);
+      ctx.setStatus("error", t("status.conflict"));
+    } else {
+      ctx.setStatus("error", t("status.saveFailed", { msg: errorText(err) }));
+    }
+  }
+
+  /**
+   * @param {ParentNode} root
+   * @returns {HTMLInputElement[]}
+   */
+  function taskCheckboxesIn(root) {
+    return Array.from(root.querySelectorAll('input[type="checkbox"]'));
+  }
+
+  /**
+   * @param {number[]} [waiting]
+   * @returns {void}
+   */
+  function syncTaskCheckboxes(waiting = []) {
+    const template = document.createElement("template");
+    template.innerHTML = state.currentHtml;
+    const saved = taskCheckboxesIn(template.content);
+    const shown = taskCheckboxesIn(els.preview);
+    if (saved.length !== shown.length) {
+      ctx.document.applyFile({
+        path: state.currentPath ?? "",
+        raw: state.currentRaw,
+        html: state.currentHtml,
+        sha: state.currentSha,
+      });
+      return;
+    }
+    shown.forEach((box, index) => {
+      if (!waiting.includes(index)) box.checked = saved[index]?.checked ?? false;
+    });
   }
 
   /**
    * プレビュー内の `<input type="checkbox">` (GFM タスクリスト) を
    * クリック可能にし、document order の index を付与する。
    *
-   * applyFile で innerHTML が書き換わるたびに呼ぶ。listener は DOM 削除と
+   * setPreviewHtml で innerHTML が書き換わるたびに呼ぶ。listener は DOM 削除と
    * 同時に消えるので重複 attach はしないが、enter/exit edit からも呼ぶため
    * 念のため removeEventListener してから addEventListener する。
    *
    * 編集モード中は disabled = true でクリック不可（編集モード優先）。
    */
   function wireTaskCheckboxes() {
-    const boxes = /** @type {NodeListOf<HTMLInputElement>} */ (
-      els.preview.querySelectorAll('input[type="checkbox"]')
-    );
-    boxes.forEach((box, idx) => {
+    taskCheckboxesIn(els.preview).forEach((box, idx) => {
       box.dataset.taskIndex = String(idx);
       box.disabled = state.editing;
       box.removeEventListener("change", onTaskCheckboxToggle);
@@ -722,6 +801,7 @@ export function createPreview(ctx) {
     selectThemeMode,
     wireThemeToggle,
     wireTaskCheckboxes,
+    pendingTaskSaves,
     wireTocActions,
     toggleToc,
     applyTocVisibility,

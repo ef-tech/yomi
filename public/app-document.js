@@ -171,7 +171,6 @@ export function createDocument(ctx) {
     ctx.editor.enableEditActions(!isText);
     ctx.editor.enableFileActions(true);
     ctx.preview.refreshToc();
-    ctx.preview.wireTaskCheckboxes();
   }
 
   /**
