@@ -440,18 +440,21 @@ describe("タスクリストのチェックで表示を作り直さない", () =
     const released = new Promise<void>((resolve) => {
       release = resolve;
     });
-    let held = false;
+    let reads = 0;
     globalThis.fetch = (async (input: string, init?: RequestInit) => {
       const response = await send(input, init);
-      if (!held && input === `/api/file?path=${encodeURIComponent(path)}`) {
-        held = true;
-        await released;
+      if (input === `/api/file?path=${encodeURIComponent(path)}`) {
+        reads++;
+        if (reads === 1) await released;
       }
       return response;
     }) as typeof fetch;
-    return async () => {
-      release();
-      await h.flush(6);
+    return {
+      count: () => reads,
+      release: async () => {
+        release();
+        await h.flush(6);
+      },
     };
   }
 
@@ -565,17 +568,18 @@ describe("タスクリストのチェックで表示を作り直さない", () =
     expect(h.files["README.md"]?.raw).toBe("- [x] one\n- [ ] two\n- [x] three\n");
   });
 
-  test("戻るときの読み込みが保存より遅れて古い内容で届いたら、読み直す", async () => {
+  test("戻るときの読み込みが保存より遅れて古い内容で届いても、保存した内容を見せる", async () => {
     h = await bootTasks();
     const saves = holdSaves();
     toggle(0);
     h.click(h.treeItem("docs/guide.md"));
     await h.flush(6);
-    const releaseRead = holdNextRead("README.md");
+    const read = holdNextRead("README.md");
     h.click(h.treeItem("README.md"));
     await h.flush(6);
     await saves.releaseNext();
-    await releaseRead();
+    await read.release();
+    expect(read.count()).toBe(1);
     expect(h.el("current-path").textContent).toBe("README.md");
     expect(checks()).toEqual([true, false, false]);
 
@@ -583,6 +587,45 @@ describe("タスクリストのチェックで表示を作り直さない", () =
     await saves.releaseNext();
     expect(h.el("conflict-banner").hidden).toBe(true);
     expect(h.files["README.md"]?.raw).toBe("- [x] one\n- [x] two\n- [ ] three\n");
+  });
+
+  test("途中まで保存できたところで戻っても、付けたチェックが見えたままになる", async () => {
+    h = await bootTasks();
+    const saves = holdSaves();
+    toggle(0);
+    toggle(2);
+    h.click(h.treeItem("docs/guide.md"));
+    await h.flush(6);
+    const read = holdNextRead("README.md");
+    h.click(h.treeItem("README.md"));
+    await h.flush(6);
+    await saves.releaseNext();
+    await read.release();
+    expect(checks()).toEqual([true, false, true]);
+
+    await saves.releaseNext();
+    expect(checks()).toEqual([true, false, true]);
+    expect(h.files["README.md"]?.raw).toBe("- [x] one\n- [ ] two\n- [x] three\n");
+  });
+
+  test("途中まで保存できたところで他のエディタが保存していたら、戻ったときにその内容を見せる", async () => {
+    h = await bootTasks();
+    const saves = holdSaves();
+    toggle(0);
+    toggle(2);
+    h.click(h.treeItem("docs/guide.md"));
+    await h.flush(6);
+    await saves.releaseNext();
+    const edited = "- [ ] other\n";
+    h.files["README.md"] = { raw: edited, html: renderTasks(edited), sha: "sha-other" };
+    h.click(h.treeItem("README.md"));
+    await h.flush(6);
+    expect(h.q("#preview li").textContent?.trim()).toBe("other");
+    expect(checks()).toEqual([false]);
+
+    await saves.releaseNext();
+    expect(h.files["README.md"]?.raw).toBe(edited);
+    expect(h.el("conflict-banner").hidden).toBe(false);
   });
 
   test("保存待ちの間に移った先のファイルでチェックを押しても、それぞれのファイルに保存される", async () => {

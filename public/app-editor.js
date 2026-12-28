@@ -234,7 +234,7 @@ export function createEditor(ctx) {
   async function startEditing() {
     const path = state.currentPath;
     if (!path) return;
-    const saving = ctx.preview.pendingTaskSaves(path);
+    const saving = ctx.preview.pendingTaskSaves(path)?.finished;
     if (saving && !(await saving)) return;
     if (state.currentPath === path && !state.editing) enterEditMode();
   }

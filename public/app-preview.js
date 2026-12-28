@@ -420,17 +420,21 @@ export function createPreview(ctx) {
 
   /**
    * @typedef {{ index: number, checked: boolean }} TaskToggle
-   * @typedef {{ unsaved: TaskToggle[], finished: Promise<boolean> }} TaskSaves
+   * @typedef {object} TaskSaves
+   * @property {TaskToggle[]} unsaved
+   * @property {Set<string>} replacedShas
+   * @property {import("./api-types.js").MarkdownFileResponse | null} latest
+   * @property {Promise<boolean>} finished
    */
   /** @type {Map<string, TaskSaves>} */
   const taskSavesByPath = new Map();
 
   /**
    * @param {string} path
-   * @returns {Promise<boolean> | null}
+   * @returns {TaskSaves | null}
    */
   function pendingTaskSaves(path) {
-    return taskSavesByPath.get(path)?.finished ?? null;
+    return taskSavesByPath.get(path) ?? null;
   }
 
   /** @returns {boolean} */
@@ -457,17 +461,24 @@ export function createPreview(ctx) {
       return;
     }
 
-    const unsaved = [toggle];
-    const finished = saveTasksInOrder(path, unsaved).finally(() => taskSavesByPath.delete(path));
-    taskSavesByPath.set(path, { unsaved, finished });
+    /** @type {TaskSaves} */
+    const saves = {
+      unsaved: [toggle],
+      replacedShas: new Set(),
+      latest: null,
+      finished: Promise.resolve(true),
+    };
+    taskSavesByPath.set(path, saves);
+    saves.finished = saveTasksInOrder(path, saves).finally(() => taskSavesByPath.delete(path));
   }
 
   /**
    * @param {string} path
-   * @param {TaskToggle[]} unsaved
+   * @param {TaskSaves} saves
    * @returns {Promise<boolean>}
    */
-  async function saveTasksInOrder(path, unsaved) {
+  async function saveTasksInOrder(path, saves) {
+    const { unsaved, replacedShas } = saves;
     let raw = state.currentRaw;
     let sha = state.currentSha;
 
@@ -485,8 +496,10 @@ export function createPreview(ctx) {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         });
+        if (sha) replacedShas.add(sha);
         raw = data.raw;
         sha = data.sha;
+        saves.latest = data;
         unsaved.shift();
         if (state.currentPath === path) applySavedTask(data, newChecked);
       } catch (err) {
