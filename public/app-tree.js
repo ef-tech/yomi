@@ -637,6 +637,7 @@ export function createTree(ctx) {
    */
   async function requestDelete(type, path) {
     if (!(await confirmDelete(type, path))) return;
+    if (isShowing(path)) ctx.editor.cancelWaitingSave();
 
     /** @type {import("./api-types.js").DeleteResponse} */
     const deleted = await fetchJson(type === "dir" ? "/api/dir/delete" : "/api/file/delete", {
@@ -675,6 +676,15 @@ export function createTree(ctx) {
   }
 
   /**
+   * @param {string} path
+   * @returns {boolean}
+   */
+  function isShowing(path) {
+    const current = state.currentPath;
+    return current !== null && (current === path || current.startsWith(`${path}/`));
+  }
+
+  /**
    * 削除の後始末。ツリーを取り直し、**消したものを開いていたら**それを伝える。
    *
    * watcher の `unlink` でもツリーは更新されるが、debounce のぶん遅れる。新規作成
@@ -688,9 +698,7 @@ export function createTree(ctx) {
     renderTree(root, gen);
 
     // **配下を開いていたときも当てはまる** (ディレクトリごと消したケース)
-    const current = state.currentPath;
-    const hitCurrent = current !== null && (current === path || current.startsWith(`${path}/`));
-    if (!hitCurrent) {
+    if (!isShowing(path)) {
       ctx.setStatus("ok", t("status.deleted", { path }));
       return;
     }

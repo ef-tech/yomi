@@ -30,6 +30,22 @@ export function createEditor(ctx) {
   /** @type {FilePayload | null} 409 で受け取ったサーバ側スナップショット (取り込み時に使う)。 */
   let conflictServerSnapshot = null;
   let editId = 0;
+  let editSaveCount = 0;
+  let savedText = "";
+
+  /** @typedef {"saved" | "movedOn" | "failed"} SaveResult */
+
+  /**
+   * @typedef {object} EditSave
+   * @property {number} editId
+   * @property {boolean} force
+   * @property {boolean} isSent
+   * @property {boolean} isCanceled
+   * @property {Promise<SaveResult>} finished
+   */
+
+  /** @type {Map<string, EditSave>} */
+  const lastEditSaveByPath = new Map();
 
   /** 編集モードの状態に応じて編集ボタン / overflow ボタンの表記を現在言語で設定する。 */
   function syncEditButtonLabels() {
@@ -97,6 +113,7 @@ export function createEditor(ctx) {
     state.editing = true;
     els.contentBody.classList.add("is-editing");
     els.editor.value = state.currentRaw;
+    savedText = els.editor.value;
     els.editor.hidden = false;
     els.editBtn.setAttribute("aria-pressed", "true");
     // Issue #30: スマホ用 overflow menu の編集ボタンも同期
@@ -149,7 +166,9 @@ export function createEditor(ctx) {
   /** 遷移前の未保存確認。false なら遷移を中止する。 */
   function confirmLeaveEdit() {
     if (!state.editing || !state.dirty) return true;
-    return window.confirm(t("confirm.unsavedContinue"));
+    const canLeave = window.confirm(t("confirm.unsavedContinue"));
+    if (canLeave) cancelWaitingSave();
+    return canLeave;
   }
 
   /**
@@ -164,19 +183,137 @@ export function createEditor(ctx) {
    * @param {{ force?: boolean, body?: string | null }} [options]
    * @returns {Promise<boolean>}
    */
-  async function saveEdit({ force = false, body: overrideBody = null } = {}) {
-    if (overrideBody === null && !state.editing) return false;
+  async function saveEdit({ force = false, body = null } = {}) {
+    if (body === null && !state.editing) return false;
     if (!state.currentPath) {
       ctx.setStatus("error", t("status.saveNoFile"));
       return false;
     }
-    const body = overrideBody ?? els.editor.value;
+    const result =
+      body === null
+        ? await saveInOrder(state.currentPath, force)
+        : await sendSave({ path: state.currentPath, body, force, isFromEditor: false });
+    return result === "saved";
+  }
+
+  /**
+   * @param {string} path
+   * @param {boolean} force
+   * @returns {Promise<SaveResult>}
+   */
+  function saveInOrder(path, force) {
+    const previous = lastEditSaveByPath.get(path);
+    if (previous && !previous.isSent && isWanted(previous)) {
+      previous.force ||= force;
+      if (force) refreshDirty();
+      return previous.finished;
+    }
+    editSaveCount++;
+    /** @type {EditSave} */
+    const save = {
+      editId,
+      force,
+      isSent: false,
+      isCanceled: false,
+      finished: Promise.resolve("failed"),
+    };
+    lastEditSaveByPath.set(path, save);
+    if (force) refreshDirty();
+    const result = previous ? sendAfter(previous, path, save) : sendEdit(path, save);
+    save.finished = result.finally(() => {
+      if (lastEditSaveByPath.get(path) === save) lastEditSaveByPath.delete(path);
+      if (save.editId === editId) refreshDirty();
+    });
+    return save.finished;
+  }
+
+  /**
+   * @param {EditSave} previous
+   * @param {string} path
+   * @param {EditSave} save
+   * @returns {Promise<SaveResult>}
+   */
+  async function sendAfter(previous, path, save) {
+    const result = await previous.finished;
+    if (!isWanted(save)) return result;
+    if (save.force) return sendEdit(path, save);
+    if (result === "failed") return result;
+    return els.editor.value === savedText ? "saved" : sendEdit(path, save);
+  }
+
+  /**
+   * @param {string} path
+   * @param {EditSave} save
+   * @returns {Promise<SaveResult>}
+   */
+  function sendEdit(path, save) {
+    save.isSent = true;
+    return sendSave({ path, body: els.editor.value, force: save.force, isFromEditor: true });
+  }
+
+  /**
+   * @param {EditSave} save
+   * @returns {boolean}
+   */
+  function isWanted(save) {
+    return !save.isCanceled && state.editing && editId === save.editId;
+  }
+
+  /** @returns {EditSave | undefined} */
+  function lastEditSave() {
+    return lastEditSaveByPath.get(state.currentPath ?? "");
+  }
+
+  /**
+   * @param {string} path
+   * @returns {Promise<SaveResult> | undefined}
+   */
+  function pendingEditSave(path) {
+    return lastEditSaveByPath.get(path)?.finished;
+  }
+
+  function cancelWaitingSave() {
+    const save = lastEditSave();
+    if (save) save.isCanceled = true;
+  }
+
+  /** @returns {boolean} */
+  function hasPendingOverwrite() {
+    const save = lastEditSave();
+    return !!save && save.force && isWanted(save);
+  }
+
+  /**
+   * @param {FilePayload} payload
+   * @param {string} localBody
+   * @param {string} message
+   * @returns {void}
+   */
+  function reportConflict(payload, localBody, message) {
+    if (hasPendingOverwrite()) return;
+    showConflict(payload, localBody);
+    ctx.setStatus("error", message);
+  }
+
+  function refreshDirty() {
+    if (!state.editing) return;
+    const isSaving = lastEditSave()?.editId === editId;
+    setDirty(isSaving || els.editor.value !== savedText);
+  }
+
+  /**
+   * @param {{ path: string, body: string, force: boolean, isFromEditor: boolean }} save
+   * @returns {Promise<SaveResult>}
+   */
+  async function sendSave({ path, body, force, isFromEditor }) {
     /** @type {{ path: string, body: string, baseSha?: string }} */
-    const payload = { path: state.currentPath, body };
+    const payload = { path, body };
     if (!force && state.currentSha) payload.baseSha = state.currentSha;
     const savingEditId = editId;
     const isReEditing = () => state.editing && editId !== savingEditId;
-    const hasMovedOn = () => state.currentPath !== payload.path || isReEditing();
+    const shownSha = state.currentSha;
+    const isNewerShown = () => isFromEditor && state.currentSha !== shownSha;
+    const hasMovedOn = () => state.currentPath !== path || isReEditing() || isNewerShown();
 
     try {
       // 保存の応答は Markdown 専用（テキストには書き込めない。Issue #155）
@@ -187,46 +324,45 @@ export function createEditor(ctx) {
         body: JSON.stringify(payload),
       });
       if (hasMovedOn()) {
-        ctx.setStatus("ok", t("status.saved", { path: payload.path }));
-        if (state.currentPath === payload.path && state.currentSha !== data.sha) {
-          showConflict(/** @type {FilePayload} */ (data), els.editor.value);
-          ctx.setStatus("error", t("status.fileUpdatedElsewhere"));
-        }
-        return false;
+        ctx.setStatus("ok", t("status.saved", { path }));
+        if (force) void ctx.ws.handleLiveEvent({ type: "changed", path });
+        const isOutdated = state.currentPath !== path || isNewerShown();
+        if (isOutdated || state.currentSha === data.sha) return "movedOn";
+        const updated = /** @type {FilePayload} */ (data);
+        reportConflict(updated, els.editor.value, t("status.fileUpdatedElsewhere"));
+        return "failed";
       }
       hideConflict();
-      if (overrideBody !== null) {
+      if (!isFromEditor) {
         // エディタ以外の経路。**applyFile に任せる** —— チェックボックスの再 attach や
         // TOC の作り直しまで含めて、通常のファイル反映と同じ状態に戻す
         ctx.document.applyFile(data, { keepPlace: true });
-        ctx.setStatus("ok", t("status.saved", { path: state.currentPath }));
-        return true;
+        ctx.setStatus("ok", t("status.saved", { path }));
+        return "saved";
       }
       ctx.place.remember();
       state.currentRaw = data.raw;
       state.currentHtml = sanitizeFile(data);
       state.currentSha = data.sha;
-      setDirty(false);
+      savedText = body;
       // **直に `innerHTML` を書かない (Issue #165)。** 差し込みのたびに要る後処理
       // （コードブロックのコピーボタン）を呼び忘れないよう、入口は 1 つに集約してある
       ctx.preview.setPreviewHtml(state.currentHtml);
       if (state.viewMode !== "md") ctx.preview.renderMermaid().catch(() => {});
       els.source.textContent = data.raw;
       ctx.place.hold();
-      ctx.setStatus("ok", t("status.saved", { path: state.currentPath }));
-      return true;
+      ctx.setStatus("ok", t("status.saved", { path }));
+      return "saved";
     } catch (err) {
       const e = /** @type {import("./app-context.js").ApiError} */ (err);
       if (hasMovedOn()) {
-        const { path } = payload;
         ctx.setStatus("error", t("status.fileSaveFailed", { path, msg: errorText(err) }));
       } else if (e.status === 409 && e.payload) {
-        showConflict(/** @type {FilePayload} */ (e.payload), body);
-        ctx.setStatus("error", t("status.conflict"));
+        reportConflict(/** @type {FilePayload} */ (e.payload), body, t("status.conflict"));
       } else {
         ctx.setStatus("error", t("status.saveFailed", { msg: errorText(err) }));
       }
-      return false;
+      return isNewerShown() ? "movedOn" : "failed";
     }
   }
 
@@ -236,8 +372,10 @@ export function createEditor(ctx) {
       exitEditMode();
       return;
     }
-    const ok = await saveEdit();
-    if (ok) exitEditMode();
+    const finishingEditId = editId;
+    let ok = await saveEdit();
+    while (hasPendingOverwrite()) ok = (await lastEditSave()?.finished) === "saved";
+    if (ok && editId === finishingEditId && els.editor.value === savedText) exitEditMode();
   }
 
   /** 編集モードの toggle (編集ボタンと ⋮ メニューの両方から使う)。 */
@@ -298,11 +436,13 @@ export function createEditor(ctx) {
   function takeServerVersion() {
     if (!conflictServerSnapshot) return;
     const snap = conflictServerSnapshot;
+    editId++;
     ctx.place.remember();
     state.currentRaw = snap.raw ?? "";
     state.currentHtml = sanitizeFile(snap);
     state.currentSha = snap.sha ?? null;
     els.editor.value = state.currentRaw;
+    savedText = els.editor.value;
     setDirty(false);
     ctx.preview.setPreviewHtml(state.currentHtml);
     els.source.textContent = state.currentRaw;
@@ -622,10 +762,7 @@ export function createEditor(ctx) {
       exitEditMode();
     });
 
-    els.editor.addEventListener("input", () => {
-      const dirty = els.editor.value !== state.currentRaw;
-      setDirty(dirty);
-    });
+    els.editor.addEventListener("input", refreshDirty);
 
     // 競合バナー
     els.conflictTakeServer.addEventListener("click", () => takeServerVersion());
@@ -654,6 +791,9 @@ export function createEditor(ctx) {
     enableEditActions,
     enableFileActions,
     confirmLeaveEdit,
+    cancelWaitingSave,
+    pendingEditSave,
+    editSaveCount: () => editSaveCount,
     saveEdit,
     syncEditButtonLabels,
     showConflict,

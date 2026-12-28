@@ -5,7 +5,7 @@
  * 3 択の振る舞いを固定する。判定は DOM と POST の中身だけで行う。
  */
 
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   type AppHarness,
   type BootOptions,
@@ -357,6 +357,1004 @@ describe("保存競合 (409)", () => {
   });
 });
 
+describe("保存の応答を待っている間の操作 (Issue #198)", () => {
+  const ORIGINAL = "# はじめに\n";
+  let respond: () => Promise<void>;
+
+  const editor = () => h.el<HTMLTextAreaElement>("editor");
+  const isMarked = () => !h.el("dirty-indicator").hidden;
+  const isEditing = () => !editor().hidden;
+  const hasConflict = () => !h.el("conflict-banner").hidden;
+  const saved = () => h.files["README.md"]?.raw;
+  const sentBodies = () => savePosts(h).map((c) => c.body?.body);
+
+  async function save() {
+    h.keydown(h.document, { key: "s", code: "KeyS", ctrlKey: true });
+    await h.flush();
+  }
+
+  async function finish() {
+    h.click(h.el("edit-btn"));
+    await h.flush();
+  }
+
+  async function overwrite() {
+    h.click(h.el("conflict-overwrite"));
+    await h.flush();
+  }
+
+  function writeOutside(raw: string) {
+    h.files["README.md"] = { raw, html: `<p>${raw}</p>`, sha: `sha-${raw}` };
+  }
+
+  function failNextSaves() {
+    h.intercept = (url, method) =>
+      url === "/api/file" && method === "POST"
+        ? { status: 500, body: { error: "disk full" } }
+        : undefined;
+  }
+
+  beforeEach(async () => {
+    h = await boot();
+    writeOutside(ORIGINAL);
+    h.click(h.treeItem("README.md"));
+    await h.flush(4);
+    respond = h.holdResponses((url, method) => url === "/api/file" && method === "POST");
+    await enterEdit(h);
+  });
+
+  function deleteButton(path: string) {
+    return h.treeItem(path).closest("li")?.querySelector(".tree-del-btn") as Element;
+  }
+
+  function allowDelete() {
+    h.intercept = (url, _method, body) =>
+      url === "/api/file/delete"
+        ? { status: 200, body: { path: body?.path, symlink: false } }
+        : undefined;
+    return h.holdResponses((url) => url === "/api/file/delete");
+  }
+
+  describe("打った文字が残る", () => {
+    test("Ctrl+S の応答が返っても未保存のままで、「保存して閉じる」で保存される", async () => {
+      type(h, "A");
+      await save();
+      type(h, "AB");
+      await respond();
+      expect(isMarked()).toBe(true);
+      expect(saved()).toBe("A");
+
+      await finish();
+      await respond();
+      expect(saved()).toBe("AB");
+      expect(isEditing()).toBe(false);
+    });
+
+    test("「保存して閉じる」の応答を待つ間に打つと、閉じずに未保存のまま残る", async () => {
+      type(h, "A");
+      await finish();
+      type(h, "AB");
+      await respond();
+      expect(isEditing()).toBe(true);
+      expect(editor().value).toBe("AB");
+      expect(isMarked()).toBe(true);
+
+      await finish();
+      await respond();
+      expect(saved()).toBe("AB");
+      expect(isEditing()).toBe(false);
+    });
+
+    test("別のファイルを開くときとタブを閉じるときに、応答の前でも後でも確認が出る", async () => {
+      h.confirmResult = false;
+      const expectConfirmed = async (times: number) => {
+        h.click(h.treeItem("docs/guide.md"));
+        await h.flush(4);
+        expect(h.confirmMessages).toHaveLength(times);
+        expect(h.el("current-path").textContent).toBe("README.md");
+        const leaving = new h.window.Event("beforeunload", { cancelable: true });
+        h.window.dispatchEvent(leaving);
+        expect(leaving.defaultPrevented).toBe(true);
+      };
+      type(h, "A");
+      await save();
+      type(h, "AB");
+      await expectConfirmed(1);
+      await respond();
+      await expectConfirmed(2);
+    });
+
+    test("保存に失敗しても、打った文字と印が残る", async () => {
+      type(h, "A");
+      failNextSaves();
+      await save();
+      type(h, "AB");
+      await respond();
+      expect(editor().value).toBe("AB");
+      expect(isMarked()).toBe(true);
+      expect(h.el("status").classList.contains("is-error")).toBe(true);
+    });
+
+    test("強制上書きの応答を待つ間に打った文字も残る", async () => {
+      type(h, "A");
+      writeOutside("ほかの内容");
+      await save();
+      await respond();
+      expect(hasConflict()).toBe(true);
+      await overwrite();
+      type(h, "AB");
+      await respond();
+      expect(saved()).toBe("A");
+      expect(editor().value).toBe("AB");
+      expect(isMarked()).toBe(true);
+    });
+  });
+
+  describe("「未保存」の印", () => {
+    test("何も打たなければ消える", async () => {
+      type(h, "A");
+      await save();
+      expect(isMarked()).toBe(true);
+      await respond();
+      expect(isMarked()).toBe(false);
+    });
+
+    test("送った内容へ戻すと、応答が返ったときに消える", async () => {
+      type(h, "A");
+      await save();
+      type(h, "AB");
+      type(h, "A");
+      expect(isMarked()).toBe(true);
+      await respond();
+      expect(isMarked()).toBe(false);
+    });
+
+    test("保存前の内容へ戻すと、保存が成功しても残る", async () => {
+      type(h, "A");
+      await save();
+      type(h, ORIGINAL);
+      expect(isMarked()).toBe(true);
+      await respond();
+      expect(isMarked()).toBe(true);
+      await finish();
+      await respond();
+      expect(saved()).toBe(ORIGINAL);
+    });
+
+    test("保存前の内容へ戻して保存に失敗したら、消える", async () => {
+      type(h, "A");
+      failNextSaves();
+      await save();
+      type(h, ORIGINAL);
+      await respond();
+      expect(isMarked()).toBe(false);
+    });
+
+    test("待つ間に破棄したら出ない", async () => {
+      type(h, "A");
+      await save();
+      type(h, "AB");
+      h.click(h.el("discard-btn"));
+      await respond();
+      expect(isMarked()).toBe(false);
+      expect(isEditing()).toBe(false);
+    });
+
+    test("保存した後に、その内容へ戻すと消える", async () => {
+      type(h, "A");
+      await save();
+      await respond();
+      type(h, "AB");
+      expect(isMarked()).toBe(true);
+      type(h, "A");
+      expect(isMarked()).toBe(false);
+    });
+
+    test("サーバの内容を取り込んだ後に、その内容へ戻すと消える", async () => {
+      type(h, "A");
+      writeOutside("ほかの内容");
+      await save();
+      await respond();
+      h.click(h.el("conflict-take-server"));
+      type(h, "AB");
+      expect(isMarked()).toBe(true);
+      type(h, "ほかの内容");
+      expect(isMarked()).toBe(false);
+    });
+
+    test("改行が CRLF の文書でも、打ってから戻すと消える", async () => {
+      h.click(h.el("edit-btn"));
+      writeOutside("一行目\r\n二行目\r\n");
+      h.click(h.treeItem("README.md"));
+      await h.flush(4);
+      await enterEdit(h);
+      const opened = editor().value;
+      type(h, `${opened}A`);
+      expect(isMarked()).toBe(true);
+      type(h, opened);
+      expect(isMarked()).toBe(false);
+    });
+  });
+
+  describe("続けて保存する", () => {
+    test("前の応答を待ってから、そのときの内容を 1 回だけ送る", async () => {
+      type(h, "A");
+      await save();
+      type(h, "AB");
+      await save();
+      type(h, "ABC");
+      await save();
+      type(h, "ABCD");
+      expect(sentBodies()).toEqual(["A"]);
+      await respond();
+      expect(sentBodies()).toEqual(["A", "ABCD"]);
+      await respond();
+      expect(saved()).toBe("ABCD");
+      expect(isMarked()).toBe(false);
+      expect(hasConflict()).toBe(false);
+    });
+
+    test("待っていた保存を送った後に打った文字は、次に保存を押すまで送らない", async () => {
+      type(h, "A");
+      await save();
+      type(h, "AB");
+      await save();
+      await save();
+      await respond();
+      type(h, "ABC");
+      await respond();
+      expect(sentBodies()).toEqual(["A", "AB"]);
+      expect(isMarked()).toBe(true);
+    });
+
+    test("待っていた保存を送った後の保存も、その応答を待つ", async () => {
+      type(h, "A");
+      await save();
+      type(h, "AB");
+      await save();
+      await respond();
+      type(h, "ABC");
+      await save();
+      expect(sentBodies()).toEqual(["A", "AB"]);
+      await respond();
+      expect(sentBodies()).toEqual(["A", "AB", "ABC"]);
+    });
+
+    test("応答の前に「保存して閉じる」を押すと、最後の内容を保存してから閉じる", async () => {
+      type(h, "A");
+      await save();
+      type(h, "AB");
+      await finish();
+      expect(isEditing()).toBe(true);
+      await respond();
+      expect(isEditing()).toBe(true);
+      await respond();
+      expect(saved()).toBe("AB");
+      expect(isEditing()).toBe(false);
+      expect(hasConflict()).toBe(false);
+    });
+
+    test("待っていた「保存して閉じる」を送った後に打つと、閉じない", async () => {
+      type(h, "A");
+      await save();
+      type(h, "AB");
+      await finish();
+      await respond();
+      type(h, "ABC");
+      await respond();
+      expect(isEditing()).toBe(true);
+      expect(isMarked()).toBe(true);
+    });
+
+    test("「保存して閉じる」を 2 度押しても、1 回だけ送って閉じる", async () => {
+      type(h, "A");
+      await finish();
+      await finish();
+      await respond();
+      expect(sentBodies()).toEqual(["A"]);
+      expect(isEditing()).toBe(false);
+      expect(hasConflict()).toBe(false);
+      expect(h.el("status").classList.contains("is-ok")).toBe(true);
+    });
+
+    test("保存前の内容へ戻していても、競合したら閉じない", async () => {
+      type(h, "A");
+      writeOutside("ほかの内容");
+      await finish();
+      type(h, ORIGINAL);
+      await respond();
+      expect(isEditing()).toBe(true);
+      expect(hasConflict()).toBe(true);
+    });
+
+    test("「保存して閉じる」の後に Ctrl+S を押しても閉じる", async () => {
+      type(h, "A");
+      await finish();
+      await save();
+      await respond();
+      expect(isEditing()).toBe(false);
+      expect(sentBodies()).toEqual(["A"]);
+    });
+
+    test("前の保存が失敗したら、待っていた保存は送らない", async () => {
+      type(h, "A");
+      failNextSaves();
+      await save();
+      h.intercept = null;
+      type(h, "AB");
+      await finish();
+      await respond();
+      expect(sentBodies()).toEqual(["A"]);
+      expect(isEditing()).toBe(true);
+      expect(editor().value).toBe("AB");
+      expect(isMarked()).toBe(true);
+
+      await finish();
+      await respond();
+      expect(saved()).toBe("AB");
+      expect(isEditing()).toBe(false);
+    });
+
+    test("前の保存が競合したら待っていた保存は送らず、送った内容を差分に出す", async () => {
+      type(h, "A");
+      writeOutside("ほかの内容");
+      await save();
+      type(h, "AB");
+      await save();
+      await respond();
+      expect(sentBodies()).toEqual(["A"]);
+      expect(saved()).toBe("ほかの内容");
+      expect(isMarked()).toBe(true);
+      expect(hasConflict()).toBe(true);
+      h.click(h.el("conflict-show-diff"));
+      expect(h.el("conflict-diff-body").textContent).toContain("A");
+      expect(h.el("conflict-diff-body").textContent).not.toContain("AB");
+    });
+
+    test("順番を待った保存が競合したら、その保存で送った内容を差分に出す", async () => {
+      type(h, "一つ目");
+      await save();
+      type(h, "二つ目");
+      await save();
+      await respond();
+      writeOutside("ほかの内容");
+      type(h, "三つ目");
+      await save();
+      await respond();
+      type(h, "四つ目");
+      await respond();
+      expect(hasConflict()).toBe(true);
+      h.click(h.el("conflict-show-diff"));
+      expect(h.el("conflict-diff-body").textContent).toContain("三つ目");
+      expect(h.el("conflict-diff-body").textContent).not.toContain("四つ目");
+    });
+
+    test("前の保存が競合しても、待っていた強制上書きは送り、競合を出し直さない", async () => {
+      type(h, "A");
+      writeOutside("ほかの内容");
+      await save();
+      await respond();
+      await save();
+      type(h, "AB");
+      await overwrite();
+      await respond();
+      expect(hasConflict()).toBe(false);
+      expect(savePosts(h).at(-1)?.body).toEqual({ path: "README.md", body: "AB" });
+      await respond();
+      expect(saved()).toBe("AB");
+      expect(hasConflict()).toBe(false);
+      expect(isMarked()).toBe(false);
+    });
+
+    test("前の保存が競合したら、保存前の内容へ戻していても強制上書きを送る", async () => {
+      type(h, "A");
+      writeOutside("ほかの内容");
+      await save();
+      await respond();
+      await save();
+      type(h, ORIGINAL);
+      await overwrite();
+      await respond();
+      await respond();
+      expect(saved()).toBe(ORIGINAL);
+    });
+
+    test("待っている保存に強制上書きを重ねたら、強制上書きとして送る", async () => {
+      type(h, "A");
+      writeOutside("ほかの内容");
+      await save();
+      await respond();
+      await save();
+      await save();
+      await overwrite();
+      await respond();
+      await respond();
+      expect(saved()).toBe("A");
+      expect(sentBodies()).toHaveLength(3);
+    });
+  });
+
+  test("待っていた強制上書きを破棄して編集をやり直したら、競合を知らせる", async () => {
+    type(h, "A");
+    writeOutside("ほかの内容");
+    await save();
+    await respond();
+    writeOutside(ORIGINAL);
+    await save();
+    await overwrite();
+    h.click(h.el("discard-btn"));
+    await enterEdit(h);
+    expect(hasConflict()).toBe(false);
+    await respond();
+    expect(hasConflict()).toBe(true);
+    expect(sentBodies()).toEqual(["A", "A"]);
+  });
+
+  describe("ほかでも更新されたとき", () => {
+    const shown = () => h.el("source").textContent;
+
+    async function changeOutside(raw = "ほかの内容") {
+      writeOutside(raw);
+      h.ws.emit({ type: "changed", path: "README.md" });
+      await h.flush(4);
+    }
+
+    test("保存の途中なら、応答が返ってから知らせる", async () => {
+      type(h, "A");
+      await save();
+      const callCount = h.fetchCalls.length;
+      await changeOutside();
+      expect(h.fetchCalls).toHaveLength(callCount);
+      expect(hasConflict()).toBe(false);
+      await respond();
+      expect(hasConflict()).toBe(true);
+      expect(editor().value).toBe("A");
+      h.click(h.el("conflict-take-server"));
+      expect(editor().value).toBe("ほかの内容");
+    });
+
+    test("待っている保存もすべて終わってから知らせる", async () => {
+      type(h, "A");
+      await save();
+      type(h, "AB");
+      await save();
+      await respond();
+      await changeOutside();
+      expect(hasConflict()).toBe(false);
+      await respond();
+      expect(hasConflict()).toBe(true);
+    });
+
+    test("最新の内容を読む間に保存したら、その応答を待って読み直す", async () => {
+      const load = h.holdResponses((url) => url.startsWith("/api/file?"));
+      await changeOutside();
+      type(h, "A");
+      await overwrite();
+      await load();
+      expect(hasConflict()).toBe(false);
+      await respond();
+      await load();
+      expect(saved()).toBe("A");
+      expect(hasConflict()).toBe(false);
+    });
+
+    test("最新の内容を読む間に保存が終わったら、読み直す", async () => {
+      const load = h.holdResponses((url) => url.startsWith("/api/file?"));
+      await changeOutside();
+      type(h, "A");
+      await overwrite();
+      await respond();
+      await load();
+      expect(hasConflict()).toBe(false);
+      await load();
+      expect(hasConflict()).toBe(false);
+    });
+
+    test("続けて更新されたら、後から始めた読み込みの結果だけを使う", async () => {
+      const loadOld = h.holdResponses((url) => url.startsWith("/api/file?"));
+      await changeOutside(ORIGINAL);
+      const loadNew = h.holdResponses((url) => url.startsWith("/api/file?"));
+      await changeOutside();
+      await loadNew();
+      expect(hasConflict()).toBe(true);
+      await loadOld();
+      expect(hasConflict()).toBe(true);
+    });
+
+    test("編集していないときも、後から始めた読み込みの結果だけを使う", async () => {
+      h.click(h.el("discard-btn"));
+      const loadOld = h.holdResponses((url) => url.startsWith("/api/file?"));
+      await changeOutside("古い内容");
+      const loadNew = h.holdResponses((url) => url.startsWith("/api/file?"));
+      await changeOutside();
+      await loadOld();
+      expect(shown()).toBe(ORIGINAL);
+      await loadNew();
+      expect(shown()).toBe("ほかの内容");
+    });
+
+    test("最新の内容を読む間に、同じ内容で強制上書きしても、読み直す", async () => {
+      const load = h.holdResponses((url) => url.startsWith("/api/file?"));
+      await changeOutside();
+      await overwrite();
+      await respond();
+      await load();
+      expect(hasConflict()).toBe(false);
+      await load();
+      expect(hasConflict()).toBe(false);
+    });
+
+    test("最新の内容を読む間に保存が競合したら、競合の表示を消さない", async () => {
+      const load = h.holdResponses((url) => url.startsWith("/api/file?"));
+      await changeOutside(ORIGINAL);
+      writeOutside("ほかの内容");
+      type(h, "A");
+      await save();
+      await respond();
+      expect(hasConflict()).toBe(true);
+      await load();
+      expect(hasConflict()).toBe(true);
+    });
+
+    test("開き直して最新の内容から編集していれば、前の編集の応答が返っても競合を知らせず、送る", async () => {
+      type(h, "A");
+      await save();
+      h.click(h.el("discard-btn"));
+      writeOutside("ほかの内容");
+      h.click(h.treeItem("docs/guide.md"));
+      await h.flush(4);
+      h.click(h.treeItem("README.md"));
+      await h.flush(4);
+      await enterEdit(h);
+      expect(editor().value).toBe("ほかの内容");
+      type(h, "続き");
+      await finish();
+      await respond();
+      expect(hasConflict()).toBe(false);
+      expect(sentBodies()).toEqual(["A", "続き"]);
+      await respond();
+      expect(saved()).toBe("続き");
+      expect(isEditing()).toBe(false);
+    });
+
+    test("強制上書きした内容を開き直して編集していれば、応答が返っても競合を知らせない", async () => {
+      type(h, "A");
+      await changeOutside();
+      await overwrite();
+      h.click(h.el("discard-btn"));
+      h.click(h.treeItem("docs/guide.md"));
+      await h.flush(4);
+      h.click(h.treeItem("README.md"));
+      await h.flush(4);
+      await enterEdit(h);
+      expect(editor().value).toBe("A");
+      type(h, "続き");
+      await respond();
+      expect(hasConflict()).toBe(false);
+      expect(editor().value).toBe("続き");
+    });
+
+    test("強制上書きの後にまた更新された内容を開き直して編集していれば、続きを送る", async () => {
+      type(h, "A");
+      await changeOutside();
+      await overwrite();
+      h.click(h.el("discard-btn"));
+      writeOutside("もう一度ほかで更新");
+      h.click(h.treeItem("docs/guide.md"));
+      await h.flush(4);
+      h.click(h.treeItem("README.md"));
+      await h.flush(4);
+      await enterEdit(h);
+      type(h, "続き");
+      await save();
+      await respond();
+      expect(sentBodies()).toEqual(["A", "続き"]);
+      await respond();
+      expect(saved()).toBe("続き");
+      expect(hasConflict()).toBe(false);
+      expect(isMarked()).toBe(false);
+    });
+
+    describe("強制上書きの応答の前に、開き直したとき", () => {
+      beforeEach(async () => {
+        type(h, "A");
+        await changeOutside();
+        await overwrite();
+        writeOutside("ほかの内容");
+        h.click(h.el("discard-btn"));
+        h.click(h.treeItem("docs/guide.md"));
+        await h.flush(4);
+        h.click(h.treeItem("README.md"));
+        await h.flush(4);
+        expect(shown()).toBe("ほかの内容");
+      });
+
+      test.each([
+        ["上書きが後", "A"],
+        ["ほかの更新が後", "ほかの内容"],
+      ])("応答の後に、ファイルの内容を表示する: %s", async (_name, latest) => {
+        writeOutside(latest);
+        await respond();
+        expect(shown()).toBe(latest);
+        expect(hasConflict()).toBe(false);
+      });
+
+      test("編集していれば、上書きされたことを知らせる", async () => {
+        await enterEdit(h);
+        type(h, "続き");
+        writeOutside("A");
+        await respond();
+        expect(hasConflict()).toBe(true);
+        expect(editor().value).toBe("続き");
+      });
+    });
+
+    test("前の編集の「保存して閉じる」は、移った先の強制上書きが終わっても、移った先の編集を閉じない", async () => {
+      type(h, "A");
+      await finish();
+      h.click(h.el("discard-btn"));
+      h.click(h.treeItem("docs/guide.md"));
+      await h.flush(4);
+      await enterEdit(h);
+      type(h, "移った先");
+      await overwrite();
+      await respond();
+      await respond();
+      expect(h.files["docs/guide.md"]?.raw).toBe("移った先");
+      expect(isEditing()).toBe(true);
+    });
+
+    test("「保存して閉じる」が競合しても、強制上書きを押していれば上書きしてから閉じる", async () => {
+      type(h, "A");
+      await changeOutside();
+      await finish();
+      await overwrite();
+      await respond();
+      expect(isEditing()).toBe(true);
+      await respond();
+      expect(saved()).toBe("A");
+      expect(isEditing()).toBe(false);
+    });
+
+    describe("前の保存が成功しても、応答の前にまた更新されたとき", () => {
+      beforeEach(async () => {
+        type(h, "A");
+        await changeOutside();
+        writeOutside(ORIGINAL);
+        await finish();
+        writeOutside("もう一度ほかで更新");
+        await overwrite();
+      });
+
+      test("強制上書きは、同じ内容でも送ってから閉じる", async () => {
+        await respond();
+        expect(sentBodies()).toEqual(["A", "A"]);
+        expect(isEditing()).toBe(true);
+        await respond();
+        expect(saved()).toBe("A");
+        expect(isEditing()).toBe(false);
+      });
+
+      test("強制上書きに失敗したら閉じない", async () => {
+        failNextSaves();
+        await respond();
+        await respond();
+        expect(isEditing()).toBe(true);
+        expect(editor().value).toBe("A");
+      });
+
+      test("強制上書きの途中に打ったら閉じない", async () => {
+        await respond();
+        type(h, "AB");
+        await respond();
+        expect(isEditing()).toBe(true);
+        expect(isMarked()).toBe(true);
+      });
+    });
+
+    test("強制上書きで消えた更新は、後から通知が届いても知らせない", async () => {
+      type(h, "A");
+      await changeOutside();
+      expect(hasConflict()).toBe(true);
+      await overwrite();
+      h.ws.emit({ type: "changed", path: "README.md" });
+      await respond();
+      expect(saved()).toBe("A");
+      expect(hasConflict()).toBe(false);
+      expect(isMarked()).toBe(false);
+      expect(h.el("status").textContent).toBe("README.md を保存");
+    });
+
+    test("何も打たずに保存し、応答の前に編集をやり直しても、競合を知らせない", async () => {
+      await save();
+      h.click(h.el("discard-btn"));
+      await enterEdit(h);
+      await respond();
+      expect(hasConflict()).toBe(false);
+    });
+
+    test("編集を始めたときの内容へ戻ったら、競合の表示を消す", async () => {
+      await changeOutside();
+      expect(hasConflict()).toBe(true);
+      expect(h.el("status").classList.contains("is-error")).toBe(true);
+      await changeOutside(ORIGINAL);
+      expect(hasConflict()).toBe(false);
+      expect(h.el("status").classList.contains("is-ok")).toBe(true);
+    });
+
+    test.each([
+      ["破棄したとき", "discard-btn"],
+      ["「保存して閉じる」のとき", "edit-btn"],
+    ])("保存の途中に編集を終えたら、応答の後に最新の内容を表示する: %s", async (_name, button) => {
+      type(h, "A");
+      await save();
+      h.click(h.el(button));
+      await changeOutside();
+      expect(shown()).toBe(ORIGINAL);
+      await respond();
+      expect(isEditing()).toBe(false);
+      expect(shown()).toBe("ほかの内容");
+      expect(hasConflict()).toBe(false);
+    });
+
+    describe("競合の表示から保存し、応答の前に「サーバ内容を取り込む」を押したとき", () => {
+      beforeEach(async () => {
+        type(h, "A");
+        await changeOutside();
+        await save();
+      });
+
+      const take = () => h.click(h.el("conflict-take-server"));
+
+      test("そのまま閉じても、競合を知らせず、取り込んだ内容を表示する", async () => {
+        take();
+        await finish();
+        expect(isEditing()).toBe(false);
+        await respond();
+        expect(hasConflict()).toBe(false);
+        expect(shown()).toBe("ほかの内容");
+      });
+
+      test("続きを保存できる", async () => {
+        take();
+        type(h, "続き");
+        await save();
+        await respond();
+        expect(hasConflict()).toBe(false);
+        expect(sentBodies()).toEqual(["A", "続き"]);
+        await respond();
+        expect(saved()).toBe("続き");
+        expect(isMarked()).toBe(false);
+      });
+
+      test("待っていた保存は送らない", async () => {
+        await save();
+        take();
+        await respond();
+        expect(sentBodies()).toEqual(["A"]);
+        expect(editor().value).toBe("ほかの内容");
+        expect(isMarked()).toBe(false);
+      });
+
+      test("取り込んだ内容へ戻してあれば、「保存して閉じる」は送らずに閉じる", async () => {
+        take();
+        type(h, "続き");
+        await finish();
+        type(h, "ほかの内容");
+        await respond();
+        expect(sentBodies()).toEqual(["A"]);
+        expect(isEditing()).toBe(false);
+      });
+
+      test("打ってから戻すと印が消える。編集をやり直した後も同じ", async () => {
+        take();
+        for (const restart of [async () => {}, () => enterEdit(h)]) {
+          await restart();
+          type(h, "AB");
+          expect(isMarked()).toBe(true);
+          type(h, "ほかの内容");
+          expect(isMarked()).toBe(false);
+          h.click(h.el("discard-btn"));
+        }
+      });
+    });
+
+    describe("何も打っていないとき", () => {
+      beforeEach(() => changeOutside());
+
+      test.each([
+        1, 3,
+      ])("強制上書きが待っていたら、「保存して閉じる」は上書きしてから閉じる（先に %d 回保存）", async (times) => {
+        for (let i = 0; i < times; i++) await save();
+        expect(isMarked()).toBe(false);
+        await overwrite();
+        expect(isMarked()).toBe(true);
+        await finish();
+        expect(isEditing()).toBe(true);
+        await respond();
+        await respond();
+        expect(saved()).toBe(ORIGINAL);
+        expect(isEditing()).toBe(false);
+      });
+
+      test("強制上書きに失敗したら、「保存して閉じる」は閉じない", async () => {
+        failNextSaves();
+        await overwrite();
+        await finish();
+        await respond();
+        expect(isEditing()).toBe(true);
+        expect(h.el("status").classList.contains("is-error")).toBe(true);
+      });
+    });
+  });
+
+  test("破棄しただけなら、応答の後に保存した内容を表示する", async () => {
+    type(h, "A");
+    await save();
+    h.click(h.el("discard-btn"));
+    await respond();
+    expect(h.el("source").textContent).toBe("A");
+  });
+
+  test("別のファイルの応答が返っても、何も打っていない今のファイルに印は付かない", async () => {
+    type(h, "A");
+    await save();
+    h.click(h.treeItem("docs/guide.md"));
+    await h.flush(4);
+    await enterEdit(h);
+    await save();
+    await respond();
+    expect(isMarked()).toBe(false);
+  });
+
+  describe("待っている保存があるのに編集が終わったとき", () => {
+    beforeEach(async () => {
+      type(h, "A");
+      await save();
+      type(h, "AB");
+      await save();
+    });
+
+    test("破棄したら送らない", async () => {
+      h.click(h.el("discard-btn"));
+      await respond();
+      expect(sentBodies()).toEqual(["A"]);
+      expect(isEditing()).toBe(false);
+      expect(hasConflict()).toBe(false);
+    });
+
+    test("別のファイルへ移ったら送らず、移った先も変えない", async () => {
+      h.click(h.treeItem("docs/guide.md"));
+      await h.flush(4);
+      const shown = h.el("source").textContent;
+      await enterEdit(h);
+      type(h, "移った先");
+      await respond();
+      expect(sentBodies()).toEqual(["A"]);
+      expect(editor().value).toBe("移った先");
+      expect(h.el("source").textContent).toBe(shown);
+      expect(isMarked()).toBe(true);
+    });
+
+    test("別のファイルの応答が返っても、移った先の保存を待つ間は印が残る", async () => {
+      h.click(h.treeItem("docs/guide.md"));
+      await h.flush(4);
+      await enterEdit(h);
+      const opened = editor().value;
+      type(h, "移った先");
+      await save();
+      type(h, opened);
+      await respond();
+      expect(isMarked()).toBe(true);
+      await finish();
+      await respond();
+      await respond();
+      expect(h.files["docs/guide.md"]?.raw).toBe(opened);
+      expect(isEditing()).toBe(false);
+    });
+
+    test("別のファイルの保存は待たずに送り、印にも影響しない", async () => {
+      h.click(h.treeItem("docs/guide.md"));
+      await h.flush(4);
+      await enterEdit(h);
+      const opened = editor().value;
+      type(h, "移った先");
+      type(h, opened);
+      expect(isMarked()).toBe(false);
+      type(h, "移った先");
+      await save();
+      expect(savePosts(h).map((c) => c.body?.path)).toEqual(["README.md", "docs/guide.md"]);
+    });
+
+    test("編集をやり直したら送らず、書きかけを残して競合を知らせる", async () => {
+      h.click(h.el("discard-btn"));
+      await enterEdit(h);
+      type(h, "やり直し");
+      await save();
+      await respond();
+      expect(sentBodies()).toEqual(["A"]);
+      expect(editor().value).toBe("やり直し");
+      expect(isMarked()).toBe(true);
+      expect(hasConflict()).toBe(true);
+    });
+
+    test("移った先を読み込む間に応答が返っても送らない", async () => {
+      const load = h.holdResponses((url) => url.startsWith("/api/file?"));
+      h.click(h.treeItem("docs/guide.md"));
+      await h.flush();
+      await respond();
+      expect(sentBodies()).toEqual(["A"]);
+      await load();
+      expect(h.el("current-path").textContent).toBe("docs/guide.md");
+      expect(saved()).toBe("A");
+    });
+
+    test("移った先を読み込めなかったら、打った文字が残り、もう一度保存できる", async () => {
+      h.intercept = (url) =>
+        url.startsWith("/api/file?") ? { status: 500, body: { error: "disk full" } } : undefined;
+      h.click(h.treeItem("docs/guide.md"));
+      await h.flush(4);
+      expect(editor().value).toBe("AB");
+      type(h, ORIGINAL);
+      expect(isMarked()).toBe(true);
+      type(h, "AB");
+      await save();
+      await respond();
+      expect(sentBodies()).toEqual(["A", "AB"]);
+    });
+
+    test("移るのを取り消したら送る", async () => {
+      h.confirmResult = false;
+      h.click(h.treeItem("docs/guide.md"));
+      await h.flush(4);
+      await respond();
+      expect(sentBodies()).toEqual(["A", "AB"]);
+    });
+
+    test("ファイルを削除する間に応答が返っても送らない（消したファイルを作り直さない）", async () => {
+      const finishDelete = allowDelete();
+      h.click(deleteButton("README.md"));
+      await h.flush();
+      await respond();
+      await finishDelete();
+      expect(isEditing()).toBe(false);
+      expect(sentBodies()).toEqual(["A"]);
+    });
+
+    test("削除を取り消したときと、別のファイルを削除したときは送る", async () => {
+      const finishDelete = allowDelete();
+      h.confirmResult = false;
+      h.click(deleteButton("README.md"));
+      h.confirmResult = true;
+      h.click(deleteButton("docs/guide.md"));
+      await h.flush();
+      await respond();
+      await finishDelete();
+      expect(sentBodies()).toEqual(["A", "AB"]);
+    });
+  });
+
+  test("開き直して最新の内容から編集していれば、前の編集の応答を待って送る", async () => {
+    type(h, "A");
+    await save();
+    await save();
+    h.click(h.treeItem("docs/guide.md"));
+    await h.flush(4);
+    h.click(h.treeItem("README.md"));
+    await h.flush(4);
+    await enterEdit(h);
+    expect(editor().value).toBe("A");
+    type(h, "AB");
+    await finish();
+    expect(sentBodies()).toEqual(["A"]);
+    await respond();
+    expect(sentBodies()).toEqual(["A", "AB"]);
+    await respond();
+    expect(saved()).toBe("AB");
+    expect(isEditing()).toBe(false);
+  });
+});
+
 // **競合の差分ダイアログ (Issue #57)。**
 //
 // バナーだけだと「どちらを残すか」を中身を見ずに決めることになる。差分を見てから
@@ -701,6 +1699,22 @@ describe("保存競合の差分ダイアログ (Issue #57)", () => {
       expect(posts[1]?.body).not.toHaveProperty("baseSha");
       expect(h.files["README.md"]?.raw).toBe("- [x] やること\n");
       expect(h.el("conflict-banner").hidden).toBe(true);
+    });
+
+    test("強制上書きの応答の前に、上書き前の内容が再読込されても、最後は上書きした内容を表示する", async () => {
+      h = await boot();
+      await provokeCheckboxConflict(h);
+      const load = h.holdResponses((url) => url.startsWith("/api/file?"));
+      const respond = h.holdResponses((url, method) => url === "/api/file" && method === "POST");
+      h.ws.emit({ type: "changed", path: "README.md" });
+      await h.flush(4);
+      h.click(h.el("conflict-overwrite"));
+      await h.flush(4);
+      await load();
+      expect(h.el("source").textContent).toBe("- [ ] やること\n- [ ] 増えた行\n");
+      await respond();
+      expect(h.el("source").textContent).toBe("- [x] やること\n");
+      expect(h.files["README.md"]?.raw).toBe("- [x] やること\n");
     });
   });
 
