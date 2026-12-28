@@ -90,7 +90,7 @@ jobs:
           # 追記した直後の CI がまた --frozen-lockfile で落ち、(b) vendor bundle のバイトが
           # 変わって ci.yml の `git diff --exit-code -- public/vendor` が落ちる。
           # **ci.yml の bun-version と必ず揃えること。**
-          bun-version: "1.3.12"
+          bun-version: "1.4.5"
 
       # --ignore-scripts: PAT を持った環境で依存の lifecycle script を実行しない
       # (更新先パッケージ経由の任意コード実行を避ける)。lockfile は依存解決の
