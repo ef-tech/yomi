@@ -85,6 +85,19 @@ for (const viewMode of ["preview", "split"] as const) {
   });
 }
 
+test("引用の中のチェックを押すと、その行だけが書き換わる", async ({ page }) => {
+  await openTasks(page, "split");
+  const before = await readFile(page, PATH);
+  await taskBox(page, "引用の中の確認").click();
+
+  await expect(page.locator("#source")).toContainText("> - [x] 引用の中の確認");
+  expect(await readFile(page, PATH)).toBe(
+    before.replace("> - [ ] 引用の中の確認", "> - [x] 引用の中の確認"),
+  );
+  await expect(page.locator("#preview input:checked")).toHaveCount(1);
+  await expect(taskBox(page, "引用の中の確認")).toBeChecked();
+});
+
 test("続けてチェックを押すと、すべてファイルに保存される", async ({ page }) => {
   await openTasks(page, "preview");
   const labels = ["手順 1-1", "手順 1-2", "手順 1-3", "手順 2-1", "手順 2-2"];

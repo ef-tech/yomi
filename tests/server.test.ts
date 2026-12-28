@@ -71,6 +71,32 @@ describe("server", () => {
       expect(json.sha).toBe(sha256("# Hello"));
     });
 
+    test("取得・保存・競合の応答は、html に付けた行番号の taskKey を毎回変えて返す (Issue #190)", async () => {
+      type Rendered = { html: string; taskKey: string; sha: string };
+      const body = "> - [ ] 引用\n\n- [ ] 通常\n";
+      const post = (payload: object) =>
+        fetch(`${ctx.url}/api/file`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+      await writeFile(join(root, "tasks.md"), body);
+      const read = await fetch(`${ctx.url}/api/file?path=tasks.md`);
+      const saved = await post({ path: "tasks.md", body });
+      const conflict = await post({ path: "tasks.md", body: "x", baseSha: "stale-sha" });
+      expect([read.status, saved.status, conflict.status]).toEqual([200, 200, 409]);
+
+      const responses = (await Promise.all(
+        [read, saved, conflict].map((res) => res.json()),
+      )) as Rendered[];
+      for (const { html, taskKey } of responses) {
+        expect(taskKey).toMatch(/^[0-9a-f]{32}$/);
+        const lines = Array.from(html.matchAll(new RegExp(`data-task-${taskKey}="(\\d+)"`, "g")));
+        expect(lines.map((m) => m[1])).toEqual(["1", "3"]);
+      }
+      expect(new Set(responses.map((r) => r.taskKey)).size).toBe(3);
+    });
+
     // Issue #48: 存在しないファイルの 404 は i18n 用 code:"not_found" を含む
     test("存在しないファイルは 404 + code:not_found", async () => {
       const res = await fetch(`${ctx.url}/api/file?path=nope.md`);

@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { Marked, type Tokens } from "marked";
 import {
   encodePathForUrl,
@@ -9,11 +10,13 @@ import {
   resolveRelativePath,
   splitHrefHash,
 } from "../public/link-resolver.js";
+import { splitLines } from "../public/task-list.js";
 import { parseFrontmatter, renderFrontmatter } from "./frontmatter.ts";
 import { assetDisposition, isAssetExtension } from "./util/asset-ext.ts";
 import { escapeHtml } from "./util/html.ts";
 import { isImageExtension } from "./util/image-ext.ts";
 import { slugify, uniqueSlug } from "./util/slugify.ts";
+import { addTaskMarks, removeTaskMarks, setTaskLines } from "./util/task-lines.ts";
 
 export interface RenderOptions {
   /**
@@ -22,6 +25,11 @@ export interface RenderOptions {
    * 省略時は画像 src は変換せずそのまま出力する。
    */
   currentPath?: string;
+  taskKey?: string;
+}
+
+export function newTaskKey(): string {
+  return randomBytes(16).toString("hex");
 }
 
 /**
@@ -141,6 +149,9 @@ function createMarked(opts: RenderOptions, source: string, body: string): Marked
 
   marked.use({
     renderer: {
+      checkbox({ checked }) {
+        return `<input ${checked ? 'checked="" ' : ""}disabled="" type="checkbox"> `;
+      },
       code(token) {
         const lang = token.lang ?? "";
         const text = token.text ?? "";
@@ -152,7 +163,8 @@ function createMarked(opts: RenderOptions, source: string, body: string): Marked
       heading(token) {
         const depth = token.depth;
         const inner = this.parser.parseInline(token.tokens);
-        const baseSlug = slugify(token.text);
+        const text = opts.taskKey ? removeTaskMarks(token.text, opts.taskKey) : token.text;
+        const baseSlug = slugify(text);
         const id = uniqueSlug(baseSlug || `section-${usedIds.size + 1}`, usedIds);
         const line = headingLines.get(token as Tokens.Heading);
         const lineAttr = typeof line === "number" ? ` data-line="${line}"` : "";
@@ -201,7 +213,11 @@ function createMarked(opts: RenderOptions, source: string, body: string): Marked
 export async function renderMarkdown(source: string, options: RenderOptions = {}): Promise<string> {
   const { body, entries } = parseFrontmatter(source);
   const fmHtml = renderFrontmatter(entries);
-  const marked = createMarked(options, source, body);
-  const bodyHtml = await marked.parse(body);
-  return fmHtml + bodyHtml;
+  const { taskKey } = options;
+  if (!taskKey) return fmHtml + (await createMarked(options, source, body).parse(body));
+
+  const metadata = source.slice(0, source.length - body.length);
+  const markedBody = addTaskMarks(body, taskKey, splitLines(metadata).length);
+  const marked = createMarked(options, metadata + markedBody, markedBody);
+  return fmHtml + setTaskLines(await marked.parse(markedBody), taskKey);
 }

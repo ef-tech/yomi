@@ -11,7 +11,7 @@
  * プレビューの再描画と TOC の開閉は `ctx.preview` に委ねる (描画は preview の責務)。
  */
 
-import { errorText, fetchJson, sanitize } from "./app-context.js";
+import { errorText, fetchJson, sanitizeFile } from "./app-context.js";
 import { isTopOverlay } from "./app-overlays.js";
 import { collapseUnchanged, diffLines } from "./diff.js";
 import { t } from "./i18n.js";
@@ -186,15 +186,13 @@ export function createEditor(ctx) {
         return true;
       }
       state.currentRaw = data.raw;
-      state.currentHtml = sanitize(data.html);
+      state.currentHtml = sanitizeFile(data);
       state.currentSha = data.sha;
       setDirty(false);
-      if (state.viewMode !== "md") {
-        // **直に `innerHTML` を書かない (Issue #165)。** 差し込みのたびに要る後処理
-        // （コードブロックのコピーボタン）を呼び忘れないよう、入口は 1 つに集約してある
-        ctx.preview.setPreviewHtml(state.currentHtml);
-        ctx.preview.renderMermaid().catch(() => {});
-      }
+      // **直に `innerHTML` を書かない (Issue #165)。** 差し込みのたびに要る後処理
+      // （コードブロックのコピーボタン）を呼び忘れないよう、入口は 1 つに集約してある
+      ctx.preview.setPreviewHtml(state.currentHtml);
+      if (state.viewMode !== "md") ctx.preview.renderMermaid().catch(() => {});
       els.source.textContent = data.raw;
       ctx.setStatus("ok", t("status.saved", { path: state.currentPath }));
       return true;
@@ -279,7 +277,7 @@ export function createEditor(ctx) {
     if (!conflictServerSnapshot) return;
     const snap = conflictServerSnapshot;
     state.currentRaw = snap.raw ?? "";
-    state.currentHtml = sanitize(snap.html);
+    state.currentHtml = sanitizeFile(snap);
     state.currentSha = snap.sha ?? null;
     els.editor.value = state.currentRaw;
     setDirty(false);

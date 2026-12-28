@@ -11,6 +11,7 @@ import {
   type BootOptions,
   bootApp,
   resetAppEnvironment,
+  TASK_LINE_ATTR,
 } from "./helpers/app-harness.ts";
 
 /**
@@ -654,7 +655,7 @@ describe("保存競合の差分ダイアログ (Issue #57)", () => {
       const file = harness.files["README.md"];
       if (!file) throw new Error("fixture が無い");
       file.raw = "- [ ] やること\n";
-      file.html = '<ul><li><input type="checkbox" data-task-index="0"> やること</li></ul>';
+      file.html = `<ul><li><input type="checkbox" ${TASK_LINE_ATTR}="1"> やること</li></ul>`;
       file.sha = "sha-task-1";
       harness.click(harness.treeItem("README.md"));
       await harness.flush(4);
