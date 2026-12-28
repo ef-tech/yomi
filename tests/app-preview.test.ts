@@ -445,12 +445,18 @@ describe("タスクリストのチェックで表示を作り直さない", () =
 
   test("要素・スクロール位置・図はそのままで、ソースとチェックだけが変わる", async () => {
     h = await bootTasks();
+    const withDiagram = (raw: string) => `<pre class="mermaid">graph TD</pre>${renderTasks(raw)}`;
+    h.renderHtml = withDiagram;
+    h.files["README.md"] = { raw: TASKS, html: withDiagram(TASKS), sha: "sha-2" };
+    h.ws.emit({ type: "changed", path: "README.md" });
+    await h.flush(6);
     const before = boxes();
     const preview = h.el("preview");
     const source = h.el("source");
     preview.scrollTop = 120;
     source.scrollTop = 80;
     const mermaidRuns = mermaidStub.runCalls.length;
+    expect(mermaidRuns).toBeGreaterThan(0);
 
     const box = toggle(1);
     expect(box.disabled).toBe(false);
@@ -462,6 +468,12 @@ describe("タスクリストのチェックで表示を作り直さない", () =
     expect(mermaidStub.runCalls).toHaveLength(mermaidRuns);
     expect(checks()).toEqual([false, true, false]);
     expect(source.textContent).toBe("- [ ] one\n- [x] two\n- [ ] three\n");
+
+    toggle(2);
+    await h.flush(6);
+    expect(boxes().every((shown, i) => shown === before[i])).toBe(true);
+    expect(preview.scrollTop).toBe(120);
+    expect(checks()).toEqual([false, true, true]);
   });
 
   test("続けて押すと、前の保存の結果をもとに 1 件ずつ保存する", async () => {
@@ -514,22 +526,64 @@ describe("タスクリストのチェックで表示を作り直さない", () =
     expect(h.files["README.md"]?.raw).toBe("- [ ] one\n- [x] two\n- [ ] three\n");
   });
 
-  test("保存待ちの間に別のファイルへ行って戻っても、付けたチェックが見えたままになる", async () => {
+  test("保存待ちのファイルへ戻るときは、保存が終わってから読み込む", async () => {
     h = await bootTasks();
     const saves = holdSaves();
     toggle(0);
     toggle(2);
     h.click(h.treeItem("docs/guide.md"));
     await h.flush(6);
-    expect(checks()).toEqual([false]);
     h.click(h.treeItem("README.md"));
-    await h.flush(6);
-    expect(checks()).toEqual([true, false, true]);
+    await saves.releaseNext();
+    expect(h.el("current-path").textContent).toBe("docs/guide.md");
 
     await saves.releaseNext();
-    await saves.releaseNext();
+    expect(h.el("current-path").textContent).toBe("README.md");
     expect(checks()).toEqual([true, false, true]);
     expect(h.files["README.md"]?.raw).toBe("- [x] one\n- [ ] two\n- [x] three\n");
+  });
+
+  test("保存待ちの間に移った先のファイルでチェックを押しても、それぞれのファイルに保存される", async () => {
+    h = await bootTasks();
+    const saves = holdSaves();
+    toggle(1);
+    h.click(h.treeItem("docs/guide.md"));
+    await h.flush(6);
+    toggle(0);
+    await saves.releaseNext();
+    await saves.releaseNext();
+
+    expect(h.files["README.md"]?.raw).toBe("- [ ] one\n- [x] two\n- [ ] three\n");
+    expect(h.files["docs/guide.md"]?.raw).toBe("- [x] guide\n");
+    expect(checks()).toEqual([true]);
+    expect(h.el("conflict-banner").hidden).toBe(true);
+  });
+
+  test("保存待ちの間だけ、ページを閉じるときに警告する", async () => {
+    h = await bootTasks();
+    const saves = holdSaves();
+    const leave = () => {
+      const ev = new h.window.Event("beforeunload", { cancelable: true });
+      h.window.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    };
+    expect(leave()).toBe(false);
+    toggle(0);
+    expect(leave()).toBe(true);
+    await saves.releaseNext();
+    expect(leave()).toBe(false);
+  });
+
+  test("チェックしたあとに別のファイルを開くと、先頭から表示する", async () => {
+    h = await bootTasks();
+    h.el("preview").scrollTop = 120;
+    h.el("source").scrollTop = 80;
+    toggle(0);
+    await h.flush(6);
+    h.click(h.treeItem("docs/guide.md"));
+    await h.flush(6);
+    expect(h.el("preview").scrollTop).toBe(0);
+    expect(h.el("source").scrollTop).toBe(0);
   });
 
   test("保存待ちの間に他のエディタの保存を読み直したら、競合のあとはその内容を見せる", async () => {
@@ -722,6 +776,45 @@ describe("タスクリストのチェックで表示を作り直さない", () =
     toggle(0);
     await h.flush(6);
     expect(checks()).toEqual([false, true, false]);
+  });
+
+  for (const [label, edited, expected] of [
+    ["順番を入れ替え", "- [ ] two\n- [ ] one\n- [ ] three\n", ["two", "one", "three"]],
+    [
+      "行を足し",
+      "- [ ] zero\n- [ ] one\n- [ ] two\n- [ ] three\n",
+      ["zero", "one", "two", "three"],
+    ],
+  ] as const) {
+    test(`MD 表示で${label}て保存したあとにチェックを押すと、保存された内容で作り直す`, async () => {
+      h = await bootTasks();
+      h.click(viewBtn(h, "md"));
+      h.click(h.el("edit-btn"));
+      await h.flush();
+      const editor = h.el<HTMLTextAreaElement>("editor");
+      editor.value = edited;
+      editor.dispatchEvent(new h.window.Event("input", { bubbles: true }));
+      h.click(h.el("edit-btn"));
+      await h.flush(6);
+      h.click(viewBtn(h, "split"));
+      await h.flush(6);
+
+      toggle(0);
+      await h.flush(6);
+      expect(h.files["README.md"]?.raw).toBe(edited.replace("[ ]", "[x]"));
+      expect(h.qa("#preview li").map((li) => li.textContent?.trim())).toEqual([...expected]);
+      expect(checks()).toEqual(expected.map((_, i) => i === 0));
+    });
+  }
+
+  test("保存の応答に危険な HTML があっても、作り直したときに持ち込まない", async () => {
+    h = await bootTasks();
+    h.renderHtml = (raw) => `${renderTasks(raw)}<img src="x" onerror="alert(1)">`;
+    toggle(0);
+    await h.flush(6);
+    h.click(themeBtn(h, "dark"));
+    await h.flush(6);
+    expect(h.q("#preview img").hasAttribute("onerror")).toBe(false);
   });
 
   test("画面とチェックの個数が合わないときは、保存された内容で作り直す", async () => {

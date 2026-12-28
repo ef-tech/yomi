@@ -41,6 +41,7 @@ export function createPreview(ctx) {
   /** @type {{ sourceY: number, previewY: number }[]} */
   let scrollSyncPairs = [];
   let scrollSyncing = false;
+  let shownHtml = "";
 
   /* ===== Mermaid ===== */
 
@@ -190,6 +191,7 @@ export function createPreview(ctx) {
    */
   function setPreviewHtml(html) {
     els.preview.innerHTML = html;
+    shownHtml = html;
     // **サニタイズ後の DOM に後付けする。** HTML 文字列へ混ぜると
     // サニタイザ (#21 / #59) の許可設定を広げることになる
     ctx.codeCopy.decorate();
@@ -423,9 +425,17 @@ export function createPreview(ctx) {
   /** @type {Map<string, TaskSaves>} */
   const taskSavesByPath = new Map();
 
-  /** @returns {Promise<boolean> | null} */
-  function pendingTaskSaves() {
-    return taskSavesByPath.get(state.currentPath ?? "")?.finished ?? null;
+  /**
+   * @param {string} path
+   * @returns {Promise<boolean> | null}
+   */
+  function pendingTaskSaves(path) {
+    return taskSavesByPath.get(path)?.finished ?? null;
+  }
+
+  /** @returns {boolean} */
+  function hasUnsavedTasks() {
+    return taskSavesByPath.size > 0;
   }
 
   /**
@@ -494,12 +504,13 @@ export function createPreview(ctx) {
    * @returns {void}
    */
   function applySavedTask(data, newChecked) {
+    const wasStale = isPreviewStale();
     state.currentRaw = data.raw;
     state.currentHtml = sanitize(data.html);
     state.currentSha = data.sha;
     els.source.textContent = data.raw;
     ctx.editor.hideConflict();
-    syncTaskCheckboxes();
+    syncTaskCheckboxes(wasStale);
     ctx.setStatus(
       "ok",
       t("status.taskUpdated", {
@@ -520,7 +531,7 @@ export function createPreview(ctx) {
       ctx.setStatus("error", t("status.taskSaveFailed", { path, msg: errorText(err) }));
       return;
     }
-    syncTaskCheckboxes();
+    syncTaskCheckboxes(isPreviewStale());
     const e = /** @type {import("./app-context.js").ApiError} */ (err);
     if (e.status === 409 && e.payload) {
       ctx.editor.showConflict(/** @type {any} */ (e.payload), body);
@@ -538,13 +549,21 @@ export function createPreview(ctx) {
     return Array.from(root.querySelectorAll('input[type="checkbox"]'));
   }
 
-  /** @returns {void} */
-  function syncTaskCheckboxes() {
+  /** @returns {boolean} */
+  function isPreviewStale() {
+    return shownHtml !== state.currentHtml;
+  }
+
+  /**
+   * @param {boolean} wasStale
+   * @returns {void}
+   */
+  function syncTaskCheckboxes(wasStale) {
     const template = document.createElement("template");
     template.innerHTML = state.currentHtml;
     const saved = taskCheckboxesIn(template.content);
     const shown = taskCheckboxesIn(els.preview);
-    if (saved.length !== shown.length) {
+    if (wasStale || saved.length !== shown.length) {
       ctx.document.applyFile({
         path: state.currentPath ?? "",
         raw: state.currentRaw,
@@ -557,6 +576,7 @@ export function createPreview(ctx) {
       box.checked = saved[index]?.checked ?? false;
     });
     showUnsavedToggles(shown);
+    shownHtml = state.currentHtml;
   }
 
   /**
@@ -816,6 +836,7 @@ export function createPreview(ctx) {
     wireThemeToggle,
     wireTaskCheckboxes,
     pendingTaskSaves,
+    hasUnsavedTasks,
     wireTocActions,
     toggleToc,
     applyTocVisibility,

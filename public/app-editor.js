@@ -233,7 +233,8 @@ export function createEditor(ctx) {
   /** @returns {Promise<void>} */
   async function startEditing() {
     const path = state.currentPath;
-    const saving = ctx.preview.pendingTaskSaves();
+    if (!path) return;
+    const saving = ctx.preview.pendingTaskSaves(path);
     if (saving && !(await saving)) return;
     if (state.currentPath === path && !state.editing) enterEditMode();
   }
@@ -612,7 +613,7 @@ export function createEditor(ctx) {
   /** タブを閉じようとしたときに未保存を警告する。 */
   function wireBeforeUnload() {
     window.addEventListener("beforeunload", (ev) => {
-      if (state.editing && state.dirty) {
+      if ((state.editing && state.dirty) || ctx.preview.hasUnsavedTasks()) {
         ev.preventDefault();
         ev.returnValue = "";
       }

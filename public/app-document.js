@@ -131,6 +131,7 @@ export function createDocument(ctx) {
    * @returns {Promise<import("./api-types.js").FileResponse>}
    */
   async function loadFile(path) {
+    await ctx.preview.pendingTaskSaves(path);
     /** @type {import("./api-types.js").FileResponse} */
     const data = await fetchJson(`/api/file?path=${encodeURIComponent(path)}`);
     return data;

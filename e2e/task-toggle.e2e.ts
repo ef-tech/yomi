@@ -23,6 +23,22 @@ const positions = (page: Page) =>
     source: document.getElementById("source")?.scrollTop,
   }));
 
+async function scrollToTask(page: Page, label: string, viewMode: "preview" | "split") {
+  await expect
+    .poll(async () => {
+      await page.locator("#preview").evaluate((el) => {
+        el.scrollTop = 0;
+      });
+      await taskBox(page, label).evaluate(async (el) => {
+        el.scrollIntoView({ block: "center" });
+        for (let i = 0; i < 2; i++) await new Promise((next) => requestAnimationFrame(next));
+      });
+      const now = await positions(page);
+      return viewMode === "split" ? now.source : now.preview;
+    })
+    .toBeGreaterThan(0);
+}
+
 async function settledPositions(page: Page) {
   let last = await positions(page);
   await expect
@@ -46,7 +62,7 @@ for (const viewMode of ["preview", "split"] as const) {
     await openTasks(page, viewMode);
     const box = taskBox(page, LABEL);
     const diagram = await page.locator("#preview pre.mermaid svg").elementHandle();
-    await box.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    await scrollToTask(page, LABEL, viewMode);
     await box.focus();
     const before = await settledPositions(page);
     expect(before.preview).toBeGreaterThan(0);
@@ -60,6 +76,12 @@ for (const viewMode of ["preview", "split"] as const) {
     await expect(box).toBeFocused();
     expect(await diagram?.evaluate((el) => el.isConnected)).toBe(true);
     expect(await readFile(page, PATH)).toContain(`- [x] ${LABEL}`);
+
+    await page.keyboard.press("Space");
+    await expect(page.locator("#source")).toContainText(`- [ ] ${LABEL}`);
+    expect(await settledPositions(page)).toEqual(before);
+    await expect(box).not.toBeChecked();
+    await expect(box).toBeFocused();
   });
 }
 
