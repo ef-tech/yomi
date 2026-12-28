@@ -15,7 +15,7 @@ A local Markdown viewer. A command-line tool that collects the `.md` files under
 ## What you can do
 
 - Start with `cd <your docs> && yomi` and read in the browser
-- Saving a file redraws the preview automatically (live reload)
+- Saving a file redraws the preview automatically (live reload), keeping your place in the document
 - Mermaid diagrams, a GitHub-like look, dark / light themes
 - Editing in the browser (`Ctrl/Cmd+S` to save), creating and deleting files
 - Table of contents, file search (`Ctrl/Cmd+P`), browser back / forward, sharing by URL

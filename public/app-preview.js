@@ -226,13 +226,27 @@ export function createPreview(ctx) {
     wireTaskCheckboxes();
   }
 
-  function renderCurrentFile() {
-    els.source.textContent = state.currentRaw;
+  /**
+   * @param {{ keepPlace?: boolean }} [options]
+   * @returns {void}
+   */
+  function renderCurrentFile({ keepPlace = false } = {}) {
+    showCurrentFile();
+    if (keepPlace) {
+      ctx.place.hold();
+      return;
+    }
+    ctx.place.forget();
     els.source.scrollTop = 0;
+    els.preview.scrollTop = 0;
+  }
+
+  /** @returns {void} */
+  function showCurrentFile() {
+    els.source.textContent = state.currentRaw;
 
     if (state.currentKind === "text") {
       renderTextFile();
-      els.preview.scrollTop = 0;
       // 見出しが無いので同期する対がない（残しておくと前のファイルの対で飛ぶ）
       scrollSyncPairs = [];
       return;
@@ -243,7 +257,6 @@ export function createPreview(ctx) {
     // テキストから戻ってきたときに、利用者が選んでいたモードへ復帰する
     els.contentBody.dataset.mode = state.viewMode;
     setViewToggleEnabled(true);
-    els.preview.scrollTop = 0;
     if (state.viewMode !== "md") {
       renderMermaid()
         .catch(() => {})
@@ -253,14 +266,20 @@ export function createPreview(ctx) {
     }
   }
 
+  /** @returns {void} */
+  function redrawWithTheme() {
+    if (!state.currentHtml || state.viewMode === "md") return;
+    ctx.place.remember();
+    renderCurrentFile({ keepPlace: true });
+    refreshToc();
+  }
+
   /** OS のダーク設定が変わったら、テーマが auto のときだけ追従する。 */
   function wireSystemThemeFollow() {
     darkQuery.addEventListener("change", () => {
       if (state.themeMode !== "auto") return;
       initMermaid(state.themeMode);
-      if (state.currentHtml && state.viewMode !== "md") {
-        renderCurrentFile();
-      }
+      redrawWithTheme();
     });
   }
 
@@ -301,6 +320,7 @@ export function createPreview(ctx) {
   }
 
   function onSourceScroll() {
+    if (!ctx.place.isUserScroll("source")) return;
     if (scrollSyncing || !isScrollSyncActive()) return;
     if (scrollSyncPairs.length === 0) return;
     scrollSyncing = true;
@@ -312,6 +332,7 @@ export function createPreview(ctx) {
   }
 
   function onPreviewScroll() {
+    if (!ctx.place.isUserScroll("preview")) return;
     if (scrollSyncing || !isScrollSyncActive()) return;
     if (scrollSyncPairs.length === 0) return;
     scrollSyncing = true;
@@ -433,9 +454,7 @@ export function createPreview(ctx) {
     applyThemeMode(mode);
     saveThemeMode();
     initMermaid(mode);
-    if (state.currentHtml && state.viewMode !== "md") {
-      renderCurrentFile();
-    }
+    redrawWithTheme();
   }
 
   function wireThemeToggle() {
@@ -550,7 +569,7 @@ export function createPreview(ctx) {
     state.currentSha = data.sha;
     els.source.textContent = data.raw;
     ctx.editor.hideConflict();
-    if (!showSavedChecks()) ctx.document.applyFile(data);
+    if (!showSavedChecks()) ctx.document.applyFile(data, { keepPlace: true });
     ctx.setStatus(
       "ok",
       t("status.taskUpdated", {
@@ -674,6 +693,7 @@ export function createPreview(ctx) {
       await readyToJump;
       if (jump !== lastJump) return;
     }
+    ctx.place.release();
     document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
@@ -884,6 +904,7 @@ export function createPreview(ctx) {
     setPreviewHtml,
     initMermaid,
     renderMermaid,
+    diagramsDrawn,
     renderCurrentFile,
     renderTextFile,
     setViewToggleEnabled,

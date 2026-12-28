@@ -28,12 +28,15 @@ export function createWebSocketClient(ctx) {
 
     const changedPath = msg.path;
     if (msg.type === "changed" && changedPath && changedPath === state.currentPath) {
-      if (state.editing) {
+      const wasEditing = state.editing;
+      if (wasEditing) {
         // 編集中にライブリロードが来た = 外部で書き換えられた可能性。
         // 編集内容を保護するため、サーバの最新を取得して競合バナーを出す。
         try {
           /** @type {import("./api-types.js").ConflictPayload} */
           const latest = await fetchJson(`/api/file?path=${encodeURIComponent(changedPath)}`);
+          if (state.currentPath !== changedPath) return;
+          if (state.editing !== wasEditing) return handleLiveEvent(msg);
           ctx.editor.showConflict(latest, ctx.els.editor.value);
           ctx.setStatus("error", t("status.fileUpdatedElsewhere"));
         } catch (err) {
@@ -41,9 +44,14 @@ export function createWebSocketClient(ctx) {
         }
         return;
       }
+      const shownSha = state.currentSha;
       try {
-        const data = await ctx.document.loadFile(state.currentPath);
-        ctx.document.applyFile(data);
+        const data = await ctx.document.loadFile(changedPath);
+        if (state.currentPath !== changedPath) return;
+        if (state.editing !== wasEditing || state.currentSha !== shownSha) {
+          return handleLiveEvent(msg);
+        }
+        ctx.document.applyFile(data, { keepPlace: true });
         ctx.setStatus("ok", t("status.reloaded", { path: data.path }));
       } catch (err) {
         ctx.setStatus("error", errorText(err));

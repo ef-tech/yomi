@@ -148,10 +148,12 @@ export function createDocument(ctx) {
    * Markdown 専用の経路なので、その 2 つがここへ来ても正しく倒れる。
    *
    * @param {{ path: string, raw: string, html?: string, taskKey?: string, kind?: string, lang?: string | null, sha?: string | null }} data
+   * @param {{ keepPlace?: boolean }} [options]
    * @returns {void}
    */
-  function applyFile(data) {
+  function applyFile(data, { keepPlace = false } = {}) {
     if (data.path !== state.currentPath) ctx.preview.cancelJump();
+    if (keepPlace) ctx.place.remember();
     const isText = data.kind === "text";
     state.currentPath = data.path;
     state.currentRaw = data.raw;
@@ -168,7 +170,7 @@ export function createDocument(ctx) {
       // applyFile で別ファイルに切替 = 編集解除
       ctx.editor.exitEditMode();
     }
-    ctx.preview.renderCurrentFile();
+    ctx.preview.renderCurrentFile({ keepPlace });
     ctx.tree.highlightSelected(data.path);
     ctx.tree.expandAncestors(data.path);
     // **編集系はテキストでは落とす**（読み取り専用）。パスのコピーは種別を問わず使える

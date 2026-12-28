@@ -29,6 +29,7 @@ export function createEditor(ctx) {
 
   /** @type {FilePayload | null} 409 で受け取ったサーバ側スナップショット (取り込み時に使う)。 */
   let conflictServerSnapshot = null;
+  let editId = 0;
 
   /** 編集モードの状態に応じて編集ボタン / overflow ボタンの表記を現在言語で設定する。 */
   function syncEditButtonLabels() {
@@ -91,6 +92,8 @@ export function createEditor(ctx) {
   function enterEditMode() {
     if (!state.currentPath) return;
     ctx.preview.cancelJump();
+    ctx.place.remember();
+    editId++;
     state.editing = true;
     els.contentBody.classList.add("is-editing");
     els.editor.value = state.currentRaw;
@@ -112,8 +115,10 @@ export function createEditor(ctx) {
   }
 
   function exitEditMode() {
+    ctx.place.remember();
     state.editing = false;
     els.contentBody.classList.remove("is-editing");
+    ctx.place.hold();
     els.editor.hidden = true;
     els.editBtn.setAttribute("aria-pressed", "false");
     // Issue #30: スマホ用 overflow menu の編集ボタンも同期
@@ -169,6 +174,9 @@ export function createEditor(ctx) {
     /** @type {{ path: string, body: string, baseSha?: string }} */
     const payload = { path: state.currentPath, body };
     if (!force && state.currentSha) payload.baseSha = state.currentSha;
+    const savingEditId = editId;
+    const isReEditing = () => state.editing && editId !== savingEditId;
+    const hasMovedOn = () => state.currentPath !== payload.path || isReEditing();
 
     try {
       // 保存の応答は Markdown 専用（テキストには書き込めない。Issue #155）
@@ -178,14 +186,23 @@ export function createEditor(ctx) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
+      if (hasMovedOn()) {
+        ctx.setStatus("ok", t("status.saved", { path: payload.path }));
+        if (state.currentPath === payload.path && state.currentSha !== data.sha) {
+          showConflict(/** @type {FilePayload} */ (data), els.editor.value);
+          ctx.setStatus("error", t("status.fileUpdatedElsewhere"));
+        }
+        return false;
+      }
       hideConflict();
       if (overrideBody !== null) {
         // エディタ以外の経路。**applyFile に任せる** —— チェックボックスの再 attach や
         // TOC の作り直しまで含めて、通常のファイル反映と同じ状態に戻す
-        ctx.document.applyFile(data);
+        ctx.document.applyFile(data, { keepPlace: true });
         ctx.setStatus("ok", t("status.saved", { path: state.currentPath }));
         return true;
       }
+      ctx.place.remember();
       state.currentRaw = data.raw;
       state.currentHtml = sanitizeFile(data);
       state.currentSha = data.sha;
@@ -195,11 +212,15 @@ export function createEditor(ctx) {
       ctx.preview.setPreviewHtml(state.currentHtml);
       if (state.viewMode !== "md") ctx.preview.renderMermaid().catch(() => {});
       els.source.textContent = data.raw;
+      ctx.place.hold();
       ctx.setStatus("ok", t("status.saved", { path: state.currentPath }));
       return true;
     } catch (err) {
       const e = /** @type {import("./app-context.js").ApiError} */ (err);
-      if (e.status === 409 && e.payload) {
+      if (hasMovedOn()) {
+        const { path } = payload;
+        ctx.setStatus("error", t("status.fileSaveFailed", { path, msg: errorText(err) }));
+      } else if (e.status === 409 && e.payload) {
         showConflict(/** @type {FilePayload} */ (e.payload), body);
         ctx.setStatus("error", t("status.conflict"));
       } else {
@@ -277,6 +298,7 @@ export function createEditor(ctx) {
   function takeServerVersion() {
     if (!conflictServerSnapshot) return;
     const snap = conflictServerSnapshot;
+    ctx.place.remember();
     state.currentRaw = snap.raw ?? "";
     state.currentHtml = sanitizeFile(snap);
     state.currentSha = snap.sha ?? null;
@@ -285,6 +307,8 @@ export function createEditor(ctx) {
     ctx.preview.setPreviewHtml(state.currentHtml);
     els.source.textContent = state.currentRaw;
     if (state.viewMode !== "md") ctx.preview.renderMermaid().catch(() => {});
+    ctx.place.hold();
+    ctx.preview.refreshToc();
     hideConflict();
     ctx.setStatus("ok", t("status.serverTaken"));
   }

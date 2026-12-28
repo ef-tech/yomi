@@ -271,6 +271,7 @@ export interface AppHarness {
   scrollIntoViewCalls: { id: string; options: unknown }[];
   /** 生成された IntersectionObserver */
   observers: FakeIntersectionObserver[];
+  emitResize(target: Element): void;
   /** 生成された WebSocket (最後のものが現行接続) */
   sockets: FakeWebSocket[];
   /** 現行の WebSocket */
@@ -541,6 +542,7 @@ export async function bootApp(options: BootOptions = {}): Promise<AppHarness> {
   const fetchCalls: FetchCall[] = [];
   const historyCalls: HistoryCall[] = [];
   const observers: FakeIntersectionObserver[] = [];
+  const resizeCallbacks: ((target: Element) => void)[] = [];
   const sockets: FakeWebSocket[] = [];
 
   // isSecureContext を true にして navigator.clipboard 経路を通す
@@ -740,6 +742,23 @@ export async function bootApp(options: BootOptions = {}): Promise<AppHarness> {
   });
   defineGlobal("cancelAnimationFrame", (id: number) => trackedClearTimeout(id));
   defineGlobal(
+    "ResizeObserver",
+    class {
+      observed = new Set<Element>();
+      constructor(cb: () => void) {
+        resizeCallbacks.push((target) => {
+          if (this.observed.has(target)) cb();
+        });
+      }
+      observe(target: Element) {
+        this.observed.add(target);
+      }
+      disconnect() {
+        this.observed.clear();
+      }
+    },
+  );
+  defineGlobal(
     "IntersectionObserver",
     class extends FakeIntersectionObserver {
       constructor(cb: (entries: unknown[]) => void, opts: unknown) {
@@ -823,6 +842,9 @@ export async function bootApp(options: BootOptions = {}): Promise<AppHarness> {
     clipboard,
     scrollIntoViewCalls,
     observers,
+    emitResize: (target: Element) => {
+      for (const notify of resizeCallbacks) notify(target);
+    },
     sockets,
     get ws() {
       const last = sockets[sockets.length - 1];

@@ -1,3 +1,5 @@
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { expect, type Page } from "@playwright/test";
 
 /**
@@ -86,4 +88,10 @@ export async function writeFile(page: Page, path: string, body: string) {
     },
     { p: path, text: body },
   );
+}
+
+export function writeFileOutside(path: string, body: string) {
+  const dir = process.env.YOMI_E2E_DIR;
+  if (!dir) throw new Error("YOMI_E2E_DIR がありません");
+  writeFileSync(join(dir, path), body);
 }

@@ -27,9 +27,15 @@ const PORT = process.env.YOMI_E2E_PORT ?? "3950";
  * そこで毎回 tmp へコピーして、そちらを見せる。追跡下のファイルは read-only な原本になる。
  */
 const FIXTURE_SRC = join(ROOT, "e2e", "fixtures");
-const FIXTURE_DIR = mkdtempSync(join(tmpdir(), "yomi-e2e-"));
-cpSync(FIXTURE_SRC, FIXTURE_DIR, { recursive: true });
-process.on("exit", () => rmSync(FIXTURE_DIR, { recursive: true, force: true }));
+const FIXTURE_DIR = process.env.YOMI_E2E_DIR ?? copyFixtures();
+process.env.YOMI_E2E_DIR = FIXTURE_DIR;
+
+function copyFixtures(): string {
+  const dir = mkdtempSync(join(tmpdir(), "yomi-e2e-"));
+  cpSync(FIXTURE_SRC, dir, { recursive: true });
+  process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
 
 /**
  * ブラウザ E2E の設定 (Issue #80)。
