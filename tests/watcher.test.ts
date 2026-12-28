@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +14,7 @@ import {
   type WatcherHandle,
   type WatcherOptions,
 } from "../src/watcher.ts";
+import { writeUntilNotified } from "./helpers/write-until-notified.ts";
 
 /** イベントの落ち着き (debounce 80ms + 配送) を待つ猶予。 */
 const DEBOUNCE_MARGIN_MS = 300;
@@ -50,29 +52,52 @@ async function waitFor(
  * 検出力は落ちない —— 落ちるのが遅くなるだけ。
  */
 const FS_EVENT_TIMEOUT_MS = 10_000;
-/** 上の待ちが尽きる前に Bun のテストタイムアウトが来ないようにする。 */
-const INTEGRATION_TIMEOUT_MS = 20_000;
+/**
+ * 上の待ち（初期スキャン・監視が届き始めるまで・変更の通知の 3 回）が尽きる前に、
+ * Bun のテストタイムアウトが来ないようにする。
+ */
+const INTEGRATION_TIMEOUT_MS = 35_000;
 
 /** 実 FS 統合テスト用の {@link waitFor}。macOS の配信遅延を見込んで長く待つ。 */
 function waitForFs(predicate: () => boolean): Promise<void> {
   return waitFor(predicate, { timeout: FS_EVENT_TIMEOUT_MS });
 }
 
+const PROBE_FILE = "_probe.md";
+
 /**
- * 実 chokidar 統合テスト用。初期スキャン完了 (ready) を Promise で待てるようにする。
- * 固定 sleep で ready を推測すると、初期スキャンが遅い CI で ready 前の書き込みが
- * 初期ファイル扱い (ignoreInitial) で取りこぼされ flaky になる (Issue #45)。
+ * 実 chokidar 統合テスト用。**変更が実際に届くようになる**まで Promise で待てるようにする。
+ * 固定 sleep で推測すると、初期スキャンが遅い CI で書き込みが初期ファイル扱い
+ * (ignoreInitial) になり取りこぼされる (Issue #45)。
+ *
+ * **初期スキャン完了 (onReady) だけでは足りない (Issue #138)。** 目印のファイルを書き換え、
+ * その通知が来るまで待つ（理由は {@link writeUntilNotified}）。
  */
 function startWatcher(
   root: string,
   onChange: ChangeListener,
   options: WatcherOptions = {},
 ): { handle: WatcherHandle; ready: Promise<void> } {
-  let resolveReady: () => void = () => {};
-  const ready = new Promise<void>((res) => {
-    resolveReady = res;
-  });
-  const handle = createWatcher(root, onChange, { ...options, onReady: () => resolveReady() });
+  const probe = join(root, PROBE_FILE);
+  writeFileSync(probe, "");
+  let isScanned = false;
+  let isDelivering = false;
+  const handle = createWatcher(
+    root,
+    (path, kind) => {
+      if (path === PROBE_FILE) isDelivering = true;
+      else onChange(path, kind);
+    },
+    {
+      ...options,
+      onReady: () => {
+        isScanned = true;
+      },
+    },
+  );
+  const ready = waitForFs(() => isScanned).then(() =>
+    writeUntilNotified(probe, () => isDelivering),
+  );
   return { handle, ready };
 }
 

@@ -25,6 +25,7 @@ import {
 } from "../src/server.ts";
 import { writeFileAtomic } from "../src/util/atomic-write.ts";
 import { parseYomiignore, resolveExcludes } from "../src/yomiignore.ts";
+import { writeUntilNotified } from "./helpers/write-until-notified.ts";
 
 interface ServerCtx {
   url: string;
@@ -1588,20 +1589,13 @@ describe("server - watcher が /api/tree のキャッシュを捨てる (Issue #
     // 先にキャッシュを載せる
     expect(await names()).toEqual(["a.md"]);
 
-    // **API を通さずに**直接置く（外部エディタや別プロセスの動きを模す）
-    await writeFile(join(root, "b.md"), "# b\n");
-
-    // watcher の debounce ぶん待つ。**固定 sleep にしない** —— 遅いマシンで足りずに
-    // flaky になる（Issue #45）
-    const deadline = Date.now() + 3000;
-    let seen: string[] = [];
-    while (Date.now() < deadline) {
-      seen = await names();
-      if (seen.includes("b.md")) break;
-      await new Promise((r) => setTimeout(r, 20));
-    }
-    expect(seen).toContain("b.md");
-  });
+    // **API を通さずに**直接置く（外部エディタや別プロセスの動きを模す）。
+    // 固定 sleep で待つと、遅いマシンで足りずに flaky になる（Issue #45）
+    await writeUntilNotified(
+      (attempt) => join(root, `added-${attempt}.md`),
+      async () => (await names()).some((name) => name.startsWith("added-")),
+    );
+  }, 20_000);
 });
 
 // **500 応答が内部状態を漏らさない (Issue #99)。**
