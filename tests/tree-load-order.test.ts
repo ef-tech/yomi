@@ -345,6 +345,17 @@ describe("起動時の取得の応答が遅れたとき (Issue #167)", () => {
     expect(h.el("current-path").textContent).toBe("a.md");
   });
 
+  test("つなぎ直す前の取得が 2 つあっても、後から始めたほうを残す", async () => {
+    const respondSave = holdNextTree();
+    serve(4, "a.md");
+    await saveIgnore();
+    holdNextTree();
+    await connectAgain();
+    await respondSave();
+    await h.respondAtBoot();
+    expect(shown()).toEqual(["a.md"]);
+  });
+
   describe("待つ間につなぎ直したとき", () => {
     let respondNew: () => Promise<void>;
 
