@@ -32,6 +32,8 @@ import { buildTocTree } from "./toc.js";
 import hljs from "./vendor/highlight.js";
 import mermaid from "./vendor/mermaid.js";
 
+const DRAWING_WAIT_MS = 2000;
+
 /** @param {import("./app-context.js").Ctx} ctx */
 export function createPreview(ctx) {
   const { els, state } = ctx;
@@ -44,6 +46,11 @@ export function createPreview(ctx) {
   let scrollSyncing = false;
   /** @type {HTMLInputElement[]} */
   let shownTaskBoxes = [];
+  /** @type {Promise<unknown>} */
+  let drawing = Promise.resolve();
+  /** @type {Promise<unknown>} */
+  let readyToJump = Promise.resolve();
+  let lastJump = 0;
 
   /* ===== Mermaid ===== */
 
@@ -76,7 +83,23 @@ export function createPreview(ctx) {
     });
   }
 
-  async function renderMermaid() {
+  function renderMermaid() {
+    const drawn = drawDiagrams();
+    drawing = Promise.all([drawing, drawn]);
+    return drawn;
+  }
+
+  /** @returns {Promise<void>} */
+  async function diagramsDrawn() {
+    let waited;
+    do {
+      waited = drawing;
+      await waited;
+    } while (waited !== drawing);
+  }
+
+  /** @returns {Promise<void>} */
+  async function drawDiagrams() {
     const nodes = /** @type {NodeListOf<HTMLElement>} */ (
       els.preview.querySelectorAll("pre.mermaid")
     );
@@ -193,6 +216,8 @@ export function createPreview(ctx) {
    */
   function setPreviewHtml(html) {
     els.preview.innerHTML = html;
+    drawing = Promise.resolve();
+    readyToJump = Promise.resolve();
     shownTaskBoxes = taskCheckboxesIn(els.preview);
     // **サニタイズ後の DOM に後付けする。** HTML 文字列へ混ぜると
     // サニタイザ (#21 / #59) の許可設定を広げることになる
@@ -352,6 +377,7 @@ export function createPreview(ctx) {
     // ショートカットや ⋮ メニュー経由でも同じ判断になるようここでも止める
     if (state.currentKind === "text") return;
     if (state.viewMode === mode) return;
+    cancelJump();
     // ユーザが手動で viewMode を変えたなら、TOC による一時的な preview override は破棄
     // (後から TOC を閉じても、ユーザの選択を尊重する)
     state.tocPreviewOverride = false;
@@ -638,6 +664,40 @@ export function createPreview(ctx) {
   }
 
   /**
+   * @param {string} id
+   * @returns {Promise<void>}
+   */
+  async function jumpToHeading(id) {
+    const jump = ++lastJump;
+    if (ctx.mobileQuery.matches) {
+      closeTocToRead();
+      await readyToJump;
+      if (jump !== lastJump) return;
+    }
+    document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  /** @returns {void} */
+  function cancelJump() {
+    lastJump++;
+  }
+
+  /** @returns {void} */
+  function closeTocToRead() {
+    const wasMdView = state.viewMode === "md" || state.tocPreviewOverride;
+    if (state.viewMode === "md") applyViewMode("preview");
+    state.tocPreviewOverride = false;
+    applyTocVisibility(false);
+    if (!wasMdView) return;
+    ctx.mobile.showTopbar();
+    renderMermaid().catch(() => {});
+    readyToJump = Promise.race([
+      diagramsDrawn(),
+      new Promise((resolve) => setTimeout(resolve, DRAWING_WAIT_MS)),
+    ]);
+  }
+
+  /**
    * @param {import("./toc.js").TocNode} node
    * @returns {HTMLLIElement}
    */
@@ -648,10 +708,7 @@ export function createPreview(ctx) {
     btn.className = `toc-entry toc-level-${node.level}`;
     btn.textContent = node.text;
     btn.title = node.text;
-    btn.addEventListener("click", () => {
-      const target = document.getElementById(node.id);
-      if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
-    });
+    btn.addEventListener("click", () => jumpToHeading(node.id));
     state.tocEntries.set(node.id, btn);
     li.appendChild(btn);
 
@@ -771,6 +828,7 @@ export function createPreview(ctx) {
       state.tocPreviewOverride = false;
     }
     if (visible) {
+      cancelJump();
       refreshToc();
     } else {
       teardownTocObserver();
@@ -796,6 +854,8 @@ export function createPreview(ctx) {
     els.tocBtn.disabled = true;
     els.tocBtn.addEventListener("click", () => toggleToc());
     els.tocClose.addEventListener("click", () => applyTocVisibility(false));
+    els.preview.addEventListener("wheel", cancelJump, { passive: true });
+    els.preview.addEventListener("touchmove", cancelJump, { passive: true });
     // **Esc で閉じる (Issue #135)。** スマホ幅では全画面パネルになるのに閉じる導線が
     // `×` ボタンしか無く、他の全画面パネルと作法が揃っていなかった。
     // 優先順位の判定は `app-overlays.js` に一本化してある (Issue #112)
@@ -843,6 +903,7 @@ export function createPreview(ctx) {
     hasUnsavedTasks,
     wireTocActions,
     toggleToc,
+    cancelJump,
     applyTocVisibility,
     refreshToc,
     updateExpandToggleUi,

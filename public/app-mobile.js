@@ -27,6 +27,7 @@ export function createMobileUi(ctx) {
   // **生成時に他モジュールを読まない。** ctx.mobileQuery は app.js が els / state と一緒に
   // 作るので、ここで掴んでもモジュールの生成順に依存しない。
   const { mobileQuery } = ctx;
+  const topbar = document.querySelector(".topbar");
 
   /**
    * @param {boolean} open
@@ -127,8 +128,11 @@ export function createMobileUi(ctx) {
     });
   }
 
+  function showTopbar() {
+    topbar?.classList.remove("is-hidden");
+  }
+
   function wireTopbarAutohide() {
-    const topbar = document.querySelector(".topbar");
     if (!topbar) return;
     const targets = [els.preview, els.source];
     const lastY = new WeakMap();
@@ -142,13 +146,13 @@ export function createMobileUi(ctx) {
       const prev = lastY.get(target) ?? 0;
       const dy = y - prev;
       if (y < TOPBAR_TOP_GUARD) {
-        topbar.classList.remove("is-hidden");
+        showTopbar();
       } else if (dy > TOPBAR_HIDE_THRESHOLD) {
         topbar.classList.add("is-hidden");
         // overflow menu が開いていたら一緒に閉じる (見た目上違和感を避ける)
         if (!els.overflowMenu.hidden) setOverflowOpen(false);
       } else if (dy < -TOPBAR_HIDE_THRESHOLD) {
-        topbar.classList.remove("is-hidden");
+        showTopbar();
       }
       lastY.set(target, y);
     };
@@ -216,6 +220,7 @@ export function createMobileUi(ctx) {
     wireSidebar,
     wireOverflowMenu,
     wireTocFab,
+    showTopbar,
     wireTopbarAutohide,
     wireSidebarSwipe,
   };

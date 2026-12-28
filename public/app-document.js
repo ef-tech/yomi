@@ -151,6 +151,7 @@ export function createDocument(ctx) {
    * @returns {void}
    */
   function applyFile(data) {
+    if (data.path !== state.currentPath) ctx.preview.cancelJump();
     const isText = data.kind === "text";
     state.currentPath = data.path;
     state.currentRaw = data.raw;
@@ -222,6 +223,7 @@ export function createDocument(ctx) {
    */
   async function navigateTo(path, { history: mode = "push", hash = null } = {}) {
     if (mode === "push" && !ctx.editor.confirmLeaveEdit()) return false;
+    ctx.preview.cancelJump();
 
     let data;
     try {
@@ -299,6 +301,7 @@ export function createDocument(ctx) {
       seedNavCounter(target.navIndex);
 
       if (!target.path) return;
+      ctx.preview.cancelJump();
       try {
         const data = await loadFile(target.path);
         applyFile(data);
@@ -372,7 +375,10 @@ export function createDocument(ctx) {
       if (!href) return;
 
       // ページ内アンカーは既存挙動 (見出しジャンプ) に任せる
-      if (isAnchor(href)) return;
+      if (isAnchor(href)) {
+        ctx.preview.cancelJump();
+        return;
+      }
 
       // Issue #32 / #37: renderer 側で `target="_blank"` を付与した <a>
       // (画像 wrap, PDF rewrite) はブラウザネイティブの新タブ動作に任せる。

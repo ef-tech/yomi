@@ -90,6 +90,7 @@ export function createEditor(ctx) {
 
   function enterEditMode() {
     if (!state.currentPath) return;
+    ctx.preview.cancelJump();
     state.editing = true;
     els.contentBody.classList.add("is-editing");
     els.editor.value = state.currentRaw;

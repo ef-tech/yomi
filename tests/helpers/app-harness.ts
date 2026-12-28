@@ -30,6 +30,7 @@ export interface MermaidStub {
   runCalls: unknown[];
   /** 次の run() を失敗させる (描画エラー時の status 表示を検証する用) */
   failNextRun: boolean;
+  untilRunFinishes: Promise<void> | null;
   reset(): void;
 }
 
@@ -37,10 +38,12 @@ export const mermaidStub: MermaidStub = {
   initializeCalls: [],
   runCalls: [],
   failNextRun: false,
+  untilRunFinishes: null,
   reset() {
     this.initializeCalls = [];
     this.runCalls = [];
     this.failNextRun = false;
+    this.untilRunFinishes = null;
   },
 };
 
@@ -51,6 +54,7 @@ mock.module("../../public/vendor/mermaid.js", () => ({
     },
     async run(args: unknown) {
       mermaidStub.runCalls.push(args);
+      if (mermaidStub.untilRunFinishes) await mermaidStub.untilRunFinishes;
       if (mermaidStub.failNextRun) {
         mermaidStub.failNextRun = false;
         throw new Error("mermaid stub failure");
@@ -561,7 +565,7 @@ export async function bootApp(options: BootOptions = {}): Promise<AppHarness> {
   // 「どの要素にスクロールしようとしたか」が観測点なので、記録するだけの実装を入れる。
   Object.defineProperty(w.Element.prototype, "scrollIntoView", {
     value(this: Element, options: unknown) {
-      scrollIntoViewCalls.push({ id: this.id, options });
+      if (this.isConnected) scrollIntoViewCalls.push({ id: this.id, options });
     },
     configurable: true,
     writable: true,
