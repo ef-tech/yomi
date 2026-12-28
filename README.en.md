@@ -30,7 +30,7 @@ A local Markdown viewer. A command-line tool that collects the `.md` files under
 
 ## Installation
 
-Requires [Bun](https://bun.sh) v1.0 or later.
+Requires [Bun](https://bun.sh) 1.4.0 or later. If yours is older, update it with `bun upgrade` (check your version with `bun --version`).
 
 ```bash
 bun install -g github:ef-tech/yomi
@@ -46,7 +46,7 @@ bun install -g github:ef-tech/yomi            # latest main
 bun install -g github:ef-tech/yomi#v0.25.0    # a specific version (tag, branch, or commit)
 ```
 
-**Installing a different version over the current one fails** (confirmed with Bun 1.3.12). If you see `error: Package "yomi@github:ef-tech/yomi#…" has a dependency loop` (`DependencyLoop`), run `bun remove -g yomi` and install again. Removing yomi does not delete the `.yomiignore` files in your directories or the display settings stored in your browser.
+**With Bun older than 1.4.0, installing a different version over the current one fails** (confirmed with 1.3.12; it works with 1.4.0 and 1.4.5). If you see `error: Package "yomi@github:ef-tech/yomi#…" has a dependency loop` (`DependencyLoop`), run `bun remove -g yomi` and install again. Removing yomi does not delete the `.yomiignore` files in your directories or the display settings stored in your browser.
 
 ### Uninstall
 

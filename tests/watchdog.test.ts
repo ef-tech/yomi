@@ -127,7 +127,7 @@ describe("watchdog — event loop 停止の検知と自力復帰 (Issue #91)", (
     expect(result.stderr).toContain(DISABLE_ENV);
   }, 25000);
 
-  // SIGKILL すると原因を追う材料が消える。#91 の根本原因は未特定なので、
+  // SIGKILL すると原因を追う材料が消えるので、
   // 次に踏んだ人が「どのスレッドがどこで待っていたか」を報告できる必要がある。
   test.skipIf(process.platform !== "linux")(
     "落とす前に診断情報を残し、メインスレッドを特定できる",
@@ -281,7 +281,7 @@ describe("watchdog — event loop 停止の検知と自力復帰 (Issue #91)", (
   }, 25000);
 
   // **プロセスを強制終了する機能に無効化手段が無いのは可逆性の点で釣り合わない。**
-  // 根本原因が未特定である以上、この heuristic が全環境で正しく振る舞う保証はない。
+  // この heuristic が全環境で正しく振る舞う保証はない。
   test(`${DISABLE_ENV}=1 で無効化でき、ブロックしても殺されない`, async () => {
     const result = await runScript(
       `
