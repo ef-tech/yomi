@@ -417,7 +417,8 @@ export function createPreview(ctx) {
   /* ===== インタラクティブ チェックボックス (Issue #17) ===== */
 
   /**
-   * @typedef {{ waiting: number[], finished: Promise<boolean> }} TaskSaves
+   * @typedef {{ index: number, checked: boolean }} TaskToggle
+   * @typedef {{ unsaved: TaskToggle[], finished: Promise<boolean> }} TaskSaves
    */
   /** @type {Map<string, TaskSaves>} */
   const taskSavesByPath = new Map();
@@ -439,29 +440,29 @@ export function createPreview(ctx) {
       return;
     }
 
-    const index = Number(target.dataset.taskIndex);
+    const toggle = { index: Number(target.dataset.taskIndex), checked: target.checked };
     const running = taskSavesByPath.get(path);
     if (running) {
-      running.waiting.push(index);
+      running.unsaved.push(toggle);
       return;
     }
 
-    const waiting = [index];
-    const finished = saveTasksInOrder(path, waiting).finally(() => taskSavesByPath.delete(path));
-    taskSavesByPath.set(path, { waiting, finished });
+    const unsaved = [toggle];
+    const finished = saveTasksInOrder(path, unsaved).finally(() => taskSavesByPath.delete(path));
+    taskSavesByPath.set(path, { unsaved, finished });
   }
 
   /**
    * @param {string} path
-   * @param {number[]} waiting
+   * @param {TaskToggle[]} unsaved
    * @returns {Promise<boolean>}
    */
-  async function saveTasksInOrder(path, waiting) {
+  async function saveTasksInOrder(path, unsaved) {
     let raw = state.currentRaw;
     let sha = state.currentSha;
 
-    for (let index = waiting.shift(); index !== undefined; index = waiting.shift()) {
-      const { body, newChecked } = toggleTaskInMarkdown(raw, index);
+    while (unsaved[0]) {
+      const { body, newChecked } = toggleTaskInMarkdown(raw, unsaved[0].index);
       /** @type {{ path: string, body: string, baseSha?: string }} */
       const payload = { path, body };
       if (sha) payload.baseSha = sha;
@@ -476,8 +477,10 @@ export function createPreview(ctx) {
         });
         raw = data.raw;
         sha = data.sha;
-        if (state.currentPath === path) applySavedTask(data, newChecked, waiting);
+        unsaved.shift();
+        if (state.currentPath === path) applySavedTask(data, newChecked);
       } catch (err) {
+        unsaved.length = 0;
         reportTaskSaveError(path, body, err);
         return false;
       }
@@ -488,16 +491,15 @@ export function createPreview(ctx) {
   /**
    * @param {import("./api-types.js").MarkdownFileResponse} data
    * @param {boolean} newChecked
-   * @param {number[]} waiting
    * @returns {void}
    */
-  function applySavedTask(data, newChecked, waiting) {
+  function applySavedTask(data, newChecked) {
     state.currentRaw = data.raw;
     state.currentHtml = sanitize(data.html);
     state.currentSha = data.sha;
     els.source.textContent = data.raw;
     ctx.editor.hideConflict();
-    syncTaskCheckboxes(waiting);
+    syncTaskCheckboxes();
     ctx.setStatus(
       "ok",
       t("status.taskUpdated", {
@@ -536,11 +538,8 @@ export function createPreview(ctx) {
     return Array.from(root.querySelectorAll('input[type="checkbox"]'));
   }
 
-  /**
-   * @param {number[]} [waiting]
-   * @returns {void}
-   */
-  function syncTaskCheckboxes(waiting = []) {
+  /** @returns {void} */
+  function syncTaskCheckboxes() {
     const template = document.createElement("template");
     template.innerHTML = state.currentHtml;
     const saved = taskCheckboxesIn(template.content);
@@ -555,8 +554,21 @@ export function createPreview(ctx) {
       return;
     }
     shown.forEach((box, index) => {
-      if (!waiting.includes(index)) box.checked = saved[index]?.checked ?? false;
+      box.checked = saved[index]?.checked ?? false;
     });
+    showUnsavedToggles(shown);
+  }
+
+  /**
+   * @param {HTMLInputElement[]} boxes
+   * @returns {void}
+   */
+  function showUnsavedToggles(boxes) {
+    const unsaved = taskSavesByPath.get(state.currentPath ?? "")?.unsaved ?? [];
+    for (const { index, checked } of unsaved) {
+      const box = boxes[index];
+      if (box) box.checked = checked;
+    }
   }
 
   /**
@@ -570,12 +582,14 @@ export function createPreview(ctx) {
    * 編集モード中は disabled = true でクリック不可（編集モード優先）。
    */
   function wireTaskCheckboxes() {
-    taskCheckboxesIn(els.preview).forEach((box, idx) => {
+    const boxes = taskCheckboxesIn(els.preview);
+    boxes.forEach((box, idx) => {
       box.dataset.taskIndex = String(idx);
       box.disabled = state.editing;
       box.removeEventListener("change", onTaskCheckboxToggle);
       box.addEventListener("change", onTaskCheckboxToggle);
     });
+    showUnsavedToggles(boxes);
   }
 
   /* ===== TOC (目次) ===== */
