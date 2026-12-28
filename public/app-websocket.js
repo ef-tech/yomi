@@ -134,8 +134,7 @@ export function createWebSocketClient(ctx) {
    */
   async function refreshTree() {
     try {
-      const { root, gen } = await fetchTree();
-      ctx.tree.renderTree(root, gen);
+      await ctx.tree.loadTree();
       afterTreeUpdate();
     } catch (err) {
       ctx.setStatus("error", t("status.treeFetchFailed", { msg: errorText(err) }));
@@ -160,7 +159,10 @@ export function createWebSocketClient(ctx) {
 
     ws.addEventListener("open", () => {
       retryDelay = WS_RETRY_INITIAL;
-      if (connectedOnce) void refreshTree();
+      if (connectedOnce) {
+        ctx.tree.startNewConnection();
+        void refreshTree();
+      }
       connectedOnce = true;
     });
 
@@ -175,6 +177,7 @@ export function createWebSocketClient(ctx) {
     });
 
     ws.addEventListener("close", () => {
+      ctx.state.treeGen = null;
       setTimeout(connect, retryDelay);
       retryDelay = Math.min(retryDelay * 2, WS_RETRY_MAX);
     });
