@@ -5,7 +5,7 @@
  * 振る舞いを固定する。判定は URL / history.state / fetch 呼び出し / DOM のみで行う。
  */
 
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   type AppHarness,
   type BootOptions,
@@ -217,6 +217,208 @@ describe("ツリーからの遷移", () => {
     expect(h.window.location.search).toBe(before);
     expect(h.historyCalls).toHaveLength(calls);
     expect(h.el("current-path").textContent).toBe("README.md");
+    expect(h.el("status").classList.contains("is-error")).toBe(true);
+  });
+});
+
+describe("別のファイルを読み込む間に、編集欄に打ったとき (Issue #199)", () => {
+  const CONFIRM = "未保存の変更があります。破棄して続行しますか?";
+  let respond: () => Promise<void>;
+  let original: string;
+
+  const editor = () => h.el<HTMLTextAreaElement>("editor");
+  const isEditing = () => !editor().hidden;
+  const shownPath = () => h.el("current-path").textContent;
+  const saved = () => h.files["README.md"]?.raw;
+
+  function type(value: string) {
+    editor().value = value;
+    editor().dispatchEvent(new h.window.Event("input", { bubbles: true }));
+  }
+
+  async function toggleEdit() {
+    h.click(h.el("edit-btn"));
+    await h.flush();
+  }
+
+  async function save() {
+    h.keydown(h.document, { key: "s", code: "KeyS", ctrlKey: true });
+    await h.flush();
+  }
+
+  async function openFromTree() {
+    h.click(h.treeItem("docs/guide.md"));
+    await h.flush();
+  }
+
+  async function openFromQuickOpen() {
+    h.keydown(h.document, { key: "p", code: "KeyP", ctrlKey: true });
+    await h.flush();
+    const input = h.el<HTMLInputElement>("quick-open-input");
+    input.value = "guide";
+    input.dispatchEvent(new h.window.Event("input", { bubbles: true }));
+    h.click(h.q(".quick-open-item"));
+    await h.flush();
+  }
+
+  async function openFromLink() {
+    h.click(putLink(h, { href: "docs/guide.md" }));
+    await h.flush();
+  }
+
+  async function openFromNewFile() {
+    h.click(h.el("tree-new-file"));
+    await h.flush();
+    const input = h.q<HTMLInputElement>(".tree-new-input");
+    input.value = "memo";
+    h.tree = treeWithRootFiles("README.md", "memo.md");
+    h.keydown(input, { key: "Enter" });
+    await h.flush(8);
+  }
+
+  beforeEach(async () => {
+    h = await boot();
+    original = saved() ?? "";
+    respond = h.holdResponses((url, method) => url.startsWith("/api/file?") && method === "GET");
+    await toggleEdit();
+  });
+
+  describe.each([
+    ["ツリー", openFromTree, "docs/guide.md"],
+    ["クイックオープン", openFromQuickOpen, "docs/guide.md"],
+    ["文書内のリンク", openFromLink, "docs/guide.md"],
+    ["新規作成", openFromNewFile, "memo.md"],
+  ])("%s", (_name, open, path) => {
+    test("キャンセルすると、打った文字も URL と履歴もそのままで、続けて保存できる", async () => {
+      await open();
+      type("XYZ");
+      editor().setSelectionRange(1, 2);
+      const url = h.window.location.href;
+      const historyCount = h.historyCalls.length;
+      h.confirmResult = false;
+      await respond();
+
+      expect(h.confirmMessages).toEqual([CONFIRM]);
+      expect(isEditing()).toBe(true);
+      expect(editor().value).toBe("XYZ");
+      expect([editor().selectionStart, editor().selectionEnd]).toEqual([1, 2]);
+      expect(shownPath()).toBe("README.md");
+      expect(h.window.location.href).toBe(url);
+      expect(h.historyCalls).toHaveLength(historyCount);
+
+      await save();
+      expect(saved()).toBe("XYZ");
+    });
+
+    test("OK すると、押したファイルを表示し、元のファイルは変えない", async () => {
+      await open();
+      type("XYZ");
+      await respond();
+
+      expect(h.confirmMessages).toEqual([CONFIRM]);
+      expect(shownPath()).toBe(path);
+      expect(h.historyCalls.at(-1)?.mode).toBe("push");
+      expect(saved()).toBe(original);
+    });
+  });
+
+  test("新規作成でキャンセルしても、ファイルは残り、開いていないことを知らせる", async () => {
+    await openFromNewFile();
+    type("XYZ");
+    h.confirmResult = false;
+    await respond();
+
+    expect(h.files["memo.md"]).toBeDefined();
+    expect(h.el("status").textContent).toBe("memo.md を作成しました (編集中のため未オープン)");
+  });
+
+  test("押したときに了承し、その後に打たなければ、2 回目は確認しない", async () => {
+    type("A");
+    await openFromTree();
+    expect(h.confirmMessages).toEqual([CONFIRM]);
+    await respond();
+
+    expect(h.confirmMessages).toHaveLength(1);
+    expect(shownPath()).toBe("docs/guide.md");
+  });
+
+  test("押したときに了承しても、さらに打てばもう一度確認する", async () => {
+    type("A");
+    await openFromTree();
+    type("AB");
+    h.confirmResult = false;
+    await respond();
+
+    expect(h.confirmMessages).toEqual([CONFIRM, CONFIRM]);
+    expect(shownPath()).toBe("README.md");
+    expect(editor().value).toBe("AB");
+  });
+
+  test.each([
+    ["打って元の内容へ戻した", async () => type(original)],
+    ["保存が終わった", save],
+    ["保存して閉じた", toggleEdit],
+  ])("待つ間に%sときは、確認せずに移る", async (_name, act) => {
+    await openFromTree();
+    type("XYZ");
+    await act();
+    await respond();
+
+    expect(h.confirmMessages).toEqual([]);
+    expect(shownPath()).toBe("docs/guide.md");
+  });
+
+  test("待つ間に破棄したときは、破棄の確認だけで移る", async () => {
+    await openFromTree();
+    type("XYZ");
+    h.click(h.el("discard-btn"));
+    expect(h.confirmMessages).toHaveLength(1);
+    await respond();
+
+    expect(h.confirmMessages).toHaveLength(1);
+    expect(shownPath()).toBe("docs/guide.md");
+    expect(saved()).toBe(original);
+  });
+
+  test("待つ間に別の内容を保存してから元の内容へ戻したときは、保存した内容と違うので確認する", async () => {
+    await openFromTree();
+    type("XYZ");
+    await save();
+    type(original);
+    h.confirmResult = false;
+    await respond();
+
+    expect(h.confirmMessages).toEqual([CONFIRM]);
+    expect(isEditing()).toBe(true);
+    expect(editor().value).toBe(original);
+    expect(saved()).toBe("XYZ");
+  });
+
+  test("待つ間に編集を始めて、前に破棄したのと同じ文字を打っても確認する", async () => {
+    type("XYZ");
+    h.click(h.el("discard-btn"));
+    await openFromTree();
+    await toggleEdit();
+    type("XYZ");
+    h.confirmResult = false;
+    const count = h.confirmMessages.length;
+    await respond();
+
+    expect(h.confirmMessages.slice(count)).toEqual([CONFIRM]);
+    expect(isEditing()).toBe(true);
+    expect(editor().value).toBe("XYZ");
+  });
+
+  test("読み込みに失敗したときは、確認せずに編集を続けられる", async () => {
+    delete h.files["docs/guide.md"];
+    await openFromTree();
+    type("XYZ");
+    await respond();
+
+    expect(h.confirmMessages).toEqual([]);
+    expect(isEditing()).toBe(true);
+    expect(editor().value).toBe("XYZ");
+    expect(shownPath()).toBe("README.md");
     expect(h.el("status").classList.contains("is-error")).toBe(true);
   });
 });
