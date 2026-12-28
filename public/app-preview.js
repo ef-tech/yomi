@@ -18,6 +18,7 @@ import {
   fetchJson,
   messageOf,
   sanitize,
+  sanitizeFile,
   THEME_MODES,
   VIEW_MODES,
 } from "./app-context.js";
@@ -41,7 +42,8 @@ export function createPreview(ctx) {
   /** @type {{ sourceY: number, previewY: number }[]} */
   let scrollSyncPairs = [];
   let scrollSyncing = false;
-  let shownHtml = "";
+  /** @type {HTMLInputElement[]} */
+  let shownTaskBoxes = [];
 
   /* ===== Mermaid ===== */
 
@@ -191,7 +193,7 @@ export function createPreview(ctx) {
    */
   function setPreviewHtml(html) {
     els.preview.innerHTML = html;
-    shownHtml = html;
+    shownTaskBoxes = taskCheckboxesIn(els.preview);
     // **サニタイズ後の DOM に後付けする。** HTML 文字列へ混ぜると
     // サニタイザ (#21 / #59) の許可設定を広げることになる
     ctx.codeCopy.decorate();
@@ -419,7 +421,7 @@ export function createPreview(ctx) {
   /* ===== インタラクティブ チェックボックス (Issue #17) ===== */
 
   /**
-   * @typedef {{ index: number, checked: boolean }} TaskToggle
+   * @typedef {{ line: number, checked: boolean }} TaskToggle
    * @typedef {object} TaskSaves
    * @property {TaskToggle[]} unsaved
    * @property {string[]} replacedShas
@@ -454,7 +456,7 @@ export function createPreview(ctx) {
       return;
     }
 
-    const toggle = { index: Number(target.dataset.taskIndex), checked: target.checked };
+    const toggle = { line: taskLineOf(target), checked: target.checked };
     const running = taskSavesByPath.get(path);
     if (running) {
       running.unsaved.push(toggle);
@@ -483,7 +485,7 @@ export function createPreview(ctx) {
     let sha = state.currentSha;
 
     while (unsaved[0]) {
-      const { body, newChecked } = toggleTaskInMarkdown(raw, unsaved[0].index);
+      const { body, newChecked } = toggleTaskInMarkdown(raw, unsaved[0].line);
       /** @type {{ path: string, body: string, baseSha?: string }} */
       const payload = { path, body };
       if (sha) payload.baseSha = sha;
@@ -517,13 +519,12 @@ export function createPreview(ctx) {
    * @returns {void}
    */
   function applySavedTask(data, newChecked) {
-    const wasStale = isPreviewStale();
     state.currentRaw = data.raw;
-    state.currentHtml = sanitize(data.html);
+    state.currentHtml = sanitizeFile(data);
     state.currentSha = data.sha;
     els.source.textContent = data.raw;
     ctx.editor.hideConflict();
-    syncTaskCheckboxes(wasStale);
+    if (!showSavedChecks()) ctx.document.applyFile(data);
     ctx.setStatus(
       "ok",
       t("status.taskUpdated", {
@@ -544,7 +545,7 @@ export function createPreview(ctx) {
       ctx.setStatus("error", t("status.taskSaveFailed", { path, msg: errorText(err) }));
       return;
     }
-    syncTaskCheckboxes(isPreviewStale());
+    showSavedChecks();
     const e = /** @type {import("./app-context.js").ApiError} */ (err);
     if (e.status === 409 && e.payload) {
       ctx.editor.showConflict(/** @type {any} */ (e.payload), body);
@@ -562,51 +563,42 @@ export function createPreview(ctx) {
     return Array.from(root.querySelectorAll('input[type="checkbox"]'));
   }
 
-  /** @returns {boolean} */
-  function isPreviewStale() {
-    return shownHtml !== state.currentHtml;
+  /**
+   * @param {HTMLInputElement} box
+   * @returns {number}
+   */
+  function taskLineOf(box) {
+    return Number(box.dataset.taskLine);
   }
 
-  /**
-   * @param {boolean} wasStale
-   * @returns {void}
-   */
-  function syncTaskCheckboxes(wasStale) {
+  /** @returns {boolean} */
+  function showSavedChecks() {
     const template = document.createElement("template");
     template.innerHTML = state.currentHtml;
     const saved = taskCheckboxesIn(template.content);
-    const shown = taskCheckboxesIn(els.preview);
-    if (wasStale || saved.length !== shown.length) {
-      ctx.document.applyFile({
-        path: state.currentPath ?? "",
-        raw: state.currentRaw,
-        html: state.currentHtml,
-        sha: state.currentSha,
-      });
-      return;
-    }
-    shown.forEach((box, index) => {
-      box.checked = saved[index]?.checked ?? false;
+    const isSameTasks =
+      saved.length === shownTaskBoxes.length &&
+      saved.every((box, i) => box.dataset.taskLine === shownTaskBoxes[i]?.dataset.taskLine);
+    if (!isSameTasks) return false;
+    shownTaskBoxes.forEach((box, i) => {
+      box.checked = saved[i]?.checked ?? false;
     });
-    showUnsavedToggles(shown);
-    shownHtml = state.currentHtml;
+    showUnsavedToggles();
+    return true;
   }
 
-  /**
-   * @param {HTMLInputElement[]} boxes
-   * @returns {void}
-   */
-  function showUnsavedToggles(boxes) {
+  /** @returns {void} */
+  function showUnsavedToggles() {
     const unsaved = taskSavesByPath.get(state.currentPath ?? "")?.unsaved ?? [];
-    for (const { index, checked } of unsaved) {
-      const box = boxes[index];
+    for (const { line, checked } of unsaved) {
+      const box = shownTaskBoxes.find((candidate) => taskLineOf(candidate) === line);
       if (box) box.checked = checked;
     }
   }
 
   /**
    * プレビュー内の `<input type="checkbox">` (GFM タスクリスト) を
-   * クリック可能にし、document order の index を付与する。
+   * クリック可能にする。
    *
    * setPreviewHtml で innerHTML が書き換わるたびに呼ぶ。listener は DOM 削除と
    * 同時に消えるので重複 attach はしないが、enter/exit edit からも呼ぶため
@@ -615,14 +607,12 @@ export function createPreview(ctx) {
    * 編集モード中は disabled = true でクリック不可（編集モード優先）。
    */
   function wireTaskCheckboxes() {
-    const boxes = taskCheckboxesIn(els.preview);
-    boxes.forEach((box, idx) => {
-      box.dataset.taskIndex = String(idx);
-      box.disabled = state.editing;
+    for (const box of shownTaskBoxes) {
+      box.disabled = state.editing || !box.dataset.taskLine;
       box.removeEventListener("change", onTaskCheckboxToggle);
       box.addEventListener("change", onTaskCheckboxToggle);
-    });
-    showUnsavedToggles(boxes);
+    }
+    showUnsavedToggles();
   }
 
   /* ===== TOC (目次) ===== */
@@ -797,6 +787,7 @@ export function createPreview(ctx) {
     if (state.viewMode === "md") {
       state.tocPreviewOverride = true;
       applyViewMode("preview");
+      renderMermaid().catch(() => {});
     }
     applyTocVisibility(true);
   }

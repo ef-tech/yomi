@@ -24,7 +24,7 @@
 export const SANITIZE_CONFIG = {
   USE_PROFILES: { html: true },
   ADD_ATTR: ["target", "rel"],
-  // data-* 属性 (data-task-index 等) は DOMPurify デフォルトで保持。
+  // data-* 属性 (data-line 等) は DOMPurify デフォルトで保持。
   // ただし data-i18n* は禁止する (Issue #48): プレビュー内の md に紛れ込むと
   // applyI18n(document) が言語切替時にその要素の textContent/属性を辞書値で
   // 上書きしてしまうため、i18n 機構がユーザーコンテンツに漏れないようにする。
@@ -34,6 +34,7 @@ export const SANITIZE_CONFIG = {
     "data-i18n-title",
     "data-i18n-aria-label",
     "data-i18n-placeholder",
+    "data-task-line",
     "style",
   ],
   // <style> タグは禁止する (Issue #59): 文書全体へ作用する CSS 注入を防ぐ。

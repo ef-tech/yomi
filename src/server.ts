@@ -4,7 +4,7 @@ import { lstat, open, readdir, readFile, realpath, rm, unlink } from "node:fs/pr
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { collectArticleImages } from "./article-images.ts";
-import { renderMarkdown } from "./renderer.ts";
+import { newTaskKey, renderMarkdown } from "./renderer.ts";
 import { isMarkdownPath, isOutsideRoot, resolveSafe, UnsafePathError } from "./safepath.ts";
 import { SaveMark, sha256 } from "./save-mark.ts";
 import { scanViewableTree } from "./scanner.ts";
@@ -777,8 +777,16 @@ async function handleFileRead(
       });
     }
     const raw = buf.toString("utf-8");
-    const html = await renderMarkdown(raw, { currentPath: safe.rel });
-    return Response.json({ path: safe.rel, raw, html, kind: "markdown", sha: sha256(buf) });
+    const taskKey = newTaskKey();
+    const html = await renderMarkdown(raw, { currentPath: safe.rel, taskKey });
+    return Response.json({
+      path: safe.rel,
+      raw,
+      html,
+      taskKey,
+      kind: "markdown",
+      sha: sha256(buf),
+    });
   } catch (err) {
     if (err instanceof UnsafePathError) {
       return Response.json({ error: err.message, code: "unsafe_path" }, { status: 400 });
@@ -896,9 +904,10 @@ async function handleFileWrite(
     if (currentSha !== baseSha) {
       // 描画に失敗しても競合の通知自体は返す（`raw` があれば差分は出せる）
       let currentHtml = "";
+      const taskKey = newTaskKey();
       if (currentRaw !== null) {
         try {
-          currentHtml = await renderMarkdown(currentRaw, { currentPath: safe.rel });
+          currentHtml = await renderMarkdown(currentRaw, { currentPath: safe.rel, taskKey });
         } catch (err) {
           console.error("競合レスポンスの描画に失敗しました:", {
             path: safe.rel,
@@ -912,6 +921,7 @@ async function handleFileWrite(
           path: safe.rel,
           raw: currentRaw,
           html: currentHtml,
+          taskKey,
           sha: currentSha,
         },
         { status: 409 },
@@ -953,8 +963,9 @@ async function handleFileWrite(
   // 事実と食い違う応答になっていた（しかも Bun のエラーページで内部情報が漏れる）。
   // 本文は返せているので、クライアントは `raw` から再描画できる
   let html = "";
+  const taskKey = newTaskKey();
   try {
-    html = await renderMarkdown(body, { currentPath: safe.rel });
+    html = await renderMarkdown(body, { currentPath: safe.rel, taskKey });
   } catch (err) {
     // **メッセージだけを出す。** ここに来る典型は `marked` の再帰上限で、スタックには
     // 縮小済みのライブラリのソースが数十行ぶん載る。原因の特定にはメッセージで足り、
@@ -964,7 +975,7 @@ async function handleFileWrite(
       error: err instanceof Error ? err.message : String(err),
     });
   }
-  return Response.json({ path: safe.rel, raw: body, html, sha: newSha });
+  return Response.json({ path: safe.rel, raw: body, html, taskKey, sha: newSha });
 }
 
 /** `/api/yomiignore` が返す 1 行ぶんの警告。**文言はサーバが組み立てる**。 */

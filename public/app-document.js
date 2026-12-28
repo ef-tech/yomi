@@ -14,7 +14,7 @@
  * `ctx.preview`、ツリーの選択表示は `ctx.tree`** に委ねる。
  */
 
-import { errorText, fetchJson, messageOf, sanitize } from "./app-context.js";
+import { errorText, fetchJson, messageOf, sanitizeFile } from "./app-context.js";
 import { t } from "./i18n.js";
 import {
   isAnchor,
@@ -147,7 +147,7 @@ export function createDocument(ctx) {
    * `kind` を返さない応答は Markdown とみなす —— 保存 (`POST /api/file`) と競合応答は
    * Markdown 専用の経路なので、その 2 つがここへ来ても正しく倒れる。
    *
-   * @param {{ path: string, raw: string, html?: string, kind?: string, lang?: string | null, sha?: string | null }} data
+   * @param {{ path: string, raw: string, html?: string, taskKey?: string, kind?: string, lang?: string | null, sha?: string | null }} data
    * @returns {void}
    */
   function applyFile(data) {
@@ -156,9 +156,9 @@ export function createDocument(ctx) {
     state.currentRaw = data.raw;
     state.currentKind = isText ? "text" : "markdown";
     state.currentLang = isText ? (data.lang ?? null) : null;
-    // テキストには html が無い。`sanitize(undefined)` は空文字を返すが、**意図を明示して
+    // テキストには html が無い。`sanitizeFile` は html が無ければ空文字を返すが、**意図を明示して
     // 空にする** —— 「レンダリングした結果が空」と「レンダリングしていない」を混同しない
-    state.currentHtml = isText ? "" : sanitize(data.html);
+    state.currentHtml = isText ? "" : sanitizeFile(data);
     state.currentSha = data.sha ?? null;
     els.currentPath.textContent = data.path;
     els.readonlyBadge.hidden = !isText;

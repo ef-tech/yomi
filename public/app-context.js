@@ -56,6 +56,15 @@ export function sanitize(html) {
 }
 
 /**
+ * @param {{ html?: string, taskKey?: string }} file
+ * @returns {string}
+ */
+export function sanitizeFile({ html, taskKey }) {
+  const safe = sanitize(html);
+  return taskKey ? safe.replaceAll(`data-task-${taskKey}=`, "data-task-line=") : safe;
+}
+
+/**
  * サーバの応答を載せた fetch エラー。`errorText` が `code` を翻訳キーに対応づける。
  *
  * @typedef {Error & { status?: number, code?: string, payload?: any }} ApiError

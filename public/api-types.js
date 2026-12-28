@@ -49,6 +49,7 @@
  *   path: string,
  *   raw: string,
  *   html: string,
+ *   taskKey: string,
  *   sha: string,
  *   kind?: "markdown",
  * }} MarkdownFileResponse
@@ -117,6 +118,7 @@
  *   path: string,
  *   raw: string | null,
  *   html: string,
+ *   taskKey: string,
  *   sha: string | null,
  * }} ConflictPayload
  */

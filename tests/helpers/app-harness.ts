@@ -61,6 +61,8 @@ mock.module("../../public/vendor/mermaid.js", () => ({
 
 /* ===== フェイクサーバ ===== */
 
+export const TASK_LINE_ATTR = "data-task-KEY";
+
 export interface TreeNode {
   type: "dir" | "file";
   name: string;
@@ -246,7 +248,7 @@ export interface AppHarness {
    */
   treeGen: number | null;
   /** 保存時に raw から html を作る関数 (既定は <p> 包み)。テストで差し替え可 */
-  renderHtml: (raw: string) => string;
+  renderHtml: (raw: string) => string | Promise<string>;
   /** これまでの fetch 呼び出し */
   fetchCalls: FetchCall[];
   /** 応答の差し替えフック */
@@ -569,10 +571,16 @@ export async function bootApp(options: BootOptions = {}): Promise<AppHarness> {
     files: options.files ?? defaultFiles(),
     tree: options.tree ?? defaultTree(),
     treeGen: options.treeGen ?? null,
-    renderHtml: (raw: string) => `<p>${escapeHtml(raw)}</p>`,
+    renderHtml: ((raw) => `<p>${escapeHtml(raw)}</p>`) as AppHarness["renderHtml"],
     intercept: (options.intercept ?? null) as FetchInterceptor | null,
     confirmResult: true,
     shaCounter: 0,
+    taskKeyCounter: 0,
+  };
+
+  const withNewTaskKey = (html: string) => {
+    const taskKey = `key${++state.taskKeyCounter}`;
+    return { html: html.replaceAll(`${TASK_LINE_ATTR}=`, `data-task-${taskKey}=`), taskKey };
   };
 
   Object.defineProperty(w, "open", {
@@ -669,7 +677,7 @@ export async function bootApp(options: BootOptions = {}): Promise<AppHarness> {
         return reply(200, {
           path,
           raw: file.raw,
-          html: file.html,
+          ...withNewTaskKey(file.html),
           kind: "markdown",
           sha: file.sha,
         });
@@ -685,7 +693,7 @@ export async function bootApp(options: BootOptions = {}): Promise<AppHarness> {
           code: "conflict",
           path,
           raw: file.raw,
-          html: file.html,
+          ...withNewTaskKey(file.html),
           sha: file.sha,
         });
       }
@@ -693,11 +701,11 @@ export async function bootApp(options: BootOptions = {}): Promise<AppHarness> {
       state.shaCounter += 1;
       const next: FakeFile = {
         raw,
-        html: state.renderHtml(raw),
+        html: await state.renderHtml(raw),
         sha: `sha-${path}-${state.shaCounter}`,
       };
       state.files[path] = next;
-      return reply(200, { path, raw: next.raw, html: next.html, sha: next.sha });
+      return reply(200, { path, raw: next.raw, ...withNewTaskKey(next.html), sha: next.sha });
     }
 
     return reply(404, { error: "no route", code: "not_found" });
@@ -789,7 +797,7 @@ export async function bootApp(options: BootOptions = {}): Promise<AppHarness> {
     get renderHtml() {
       return state.renderHtml;
     },
-    set renderHtml(fn: (raw: string) => string) {
+    set renderHtml(fn: AppHarness["renderHtml"]) {
       state.renderHtml = fn;
     },
     fetchCalls,

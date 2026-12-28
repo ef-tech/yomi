@@ -6,6 +6,7 @@
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
+import { renderMarkdown } from "../src/renderer.ts";
 import {
   type AppHarness,
   type BootOptions,
@@ -13,6 +14,7 @@ import {
   type FakeFile,
   mermaidStub,
   resetAppEnvironment,
+  TASK_LINE_ATTR,
 } from "./helpers/app-harness.ts";
 
 /**
@@ -303,6 +305,24 @@ describe("目次 (TOC)", () => {
     expect(active).toEqual(["節"]);
   });
 
+  test("MD 表示で保存した内容の図を、目次を開いて切り替わったプレビューに描く", async () => {
+    h = await boot({ storage: { [VIEW_KEY]: "md" } });
+    h.renderHtml = () => '<h1 id="a" data-line="1">a</h1><pre class="mermaid">graph TD</pre>';
+    h.click(h.el("edit-btn"));
+    await h.flush();
+    const editor = h.el<HTMLTextAreaElement>("editor");
+    editor.value = "# a";
+    editor.dispatchEvent(new h.window.Event("input", { bubbles: true }));
+    h.click(h.el("edit-btn"));
+    await h.flush(6);
+    expect(mermaidStub.runCalls).toHaveLength(0);
+
+    h.click(h.el("toc-btn"));
+    await h.flush();
+    expect(h.el("content-body").dataset.mode).toBe("preview");
+    expect(mermaidStub.runCalls).toHaveLength(1);
+  });
+
   test("md モードで開くと一時的に preview へ切り替え、閉じると元へ戻る", async () => {
     h = await boot({ ...headingFixture(), storage: { [VIEW_KEY]: "md" } });
     expect(h.el("content-body").dataset.mode).toBe("md");
@@ -325,7 +345,7 @@ describe("タスクリストのチェック", () => {
   const taskFixture = (): Record<string, FakeFile> => ({
     "README.md": {
       raw: "- [ ] one\n- [ ] two\n",
-      html: '<ul><li><input type="checkbox"> one</li><li><input type="checkbox"> two</li></ul>',
+      html: `<ul><li><input type="checkbox" ${TASK_LINE_ATTR}="1"> one</li><li><input type="checkbox" ${TASK_LINE_ATTR}="2"> two</li></ul>`,
       sha: "sha-task-1",
     },
   });
@@ -333,7 +353,7 @@ describe("タスクリストのチェック", () => {
   test("チェックすると該当行だけを反転した body を POST する", async () => {
     h = await boot({ files: taskFixture() });
     const boxes = h.qa<HTMLInputElement>('#preview input[type="checkbox"]');
-    expect(boxes.map((b) => b.dataset.taskIndex)).toEqual(["0", "1"]);
+    expect(boxes.map((b) => b.dataset.taskLine)).toEqual(["1", "2"]);
 
     const second = boxes[1];
     if (!second) throw new Error("チェックボックスが足りません");
@@ -389,10 +409,10 @@ describe("タスクリストのチェックで表示を作り直さない", () =
   const renderTasks = (raw: string) =>
     `<ul>${raw
       .split("\n")
-      .filter((line) => line.startsWith("- ["))
-      .map(
-        (line) =>
-          `<li><input ${line.startsWith("- [x]") ? 'checked="" ' : ""}disabled="" type="checkbox"> ${line.slice(6)}</li>`,
+      .map((line, i) =>
+        line.startsWith("- [")
+          ? `<li><input ${line.startsWith("- [x]") ? 'checked="" ' : ""}disabled="" type="checkbox" ${TASK_LINE_ATTR}="${i + 1}"> ${line.slice(6)}</li>`
+          : "",
       )
       .join("")}</ul>`;
 
@@ -458,13 +478,17 @@ describe("タスクリストのチェックで表示を作り直さない", () =
     };
   }
 
+  function typeInEditor(body: string) {
+    const editor = h.el<HTMLTextAreaElement>("editor");
+    editor.value = body;
+    editor.dispatchEvent(new h.window.Event("input", { bubbles: true }));
+  }
+
   async function saveInMdView(body: string) {
     h.click(viewBtn(h, "md"));
     h.click(h.el("edit-btn"));
     await h.flush();
-    const editor = h.el<HTMLTextAreaElement>("editor");
-    editor.value = body;
-    editor.dispatchEvent(new h.window.Event("input", { bubbles: true }));
+    typeInEditor(body);
     h.click(h.el("edit-btn"));
     await h.flush(6);
     h.click(viewBtn(h, "split"));
@@ -727,7 +751,7 @@ describe("タスクリストのチェックで表示を作り直さない", () =
     toggle(0);
     toggle(1);
     toggle(2);
-    await h.flush(12);
+    await h.flush(6);
 
     expect(posts()).toHaveLength(2);
     expect(checks()).toEqual([true, false, false]);
@@ -752,7 +776,7 @@ describe("タスクリストのチェックで表示を作り直さない", () =
     toggle(0);
     toggle(1);
     toggle(2);
-    await h.flush(12);
+    await h.flush(6);
 
     expect(posts()).toHaveLength(2);
     expect(checks()).toEqual([true, false, false]);
@@ -905,9 +929,10 @@ describe("タスクリストのチェックで表示を作り直さない", () =
       ["zero", "one", "two", "three"],
     ],
   ] as const) {
-    test(`MD 表示で${label}て保存したあとにチェックを押すと、保存された内容で作り直す`, async () => {
+    test(`MD 表示で${label}て保存すると、新しい内容が表示され、押した行だけが書き換わる`, async () => {
       h = await bootTasks();
       await saveInMdView(edited);
+      expect(h.qa("#preview li").map((li) => li.textContent?.trim())).toEqual([...expected]);
 
       toggle(0);
       await h.flush(6);
@@ -917,7 +942,7 @@ describe("タスクリストのチェックで表示を作り直さない", () =
     });
   }
 
-  test("MD 表示で編集・保存したあとのチェックが保存に失敗したら、保存されている内容で作り直す", async () => {
+  test("MD 表示で編集・保存したあとのチェックが保存に失敗したら、保存されている内容へ戻す", async () => {
     h = await bootTasks();
     await saveInMdView("- [ ] two\n- [x] one\n- [ ] three\n");
     failPostNumber(1, 500, { error: "boom" });
@@ -950,6 +975,49 @@ describe("タスクリストのチェックで表示を作り直さない", () =
     await h.flush(6);
     expect(checks()).toEqual([true, false]);
     expect(boxes().every((box) => !box.disabled)).toBe(true);
+  });
+
+  test("個数が同じでも行がずれていたら作り直し、次に押した行も正しく書き換わる", async () => {
+    h = await bootTasks();
+    const shifted = "文\n- [x] one\n- [ ] two\n- [ ] three\n";
+    h.renderHtml = () => renderTasks(shifted);
+    toggle(0);
+    await h.flush(6);
+    expect(boxes().map((box) => box.dataset.taskLine)).toEqual(["2", "3", "4"]);
+    expect(checks()).toEqual([true, false, false]);
+  });
+
+  test("MD 表示で保存したときは、見えていない図を描かない", async () => {
+    h = await bootTasks();
+    h.renderHtml = (raw) => `<pre class="mermaid">graph TD</pre>${renderTasks(raw)}`;
+    h.click(viewBtn(h, "md"));
+    h.click(h.el("edit-btn"));
+    await h.flush();
+    typeInEditor("- [ ] zero\n");
+    const before = mermaidStub.runCalls.length;
+    h.click(h.el("edit-btn"));
+    await h.flush(6);
+    expect(h.files["README.md"]?.raw).toBe("- [ ] zero\n");
+    expect(mermaidStub.runCalls).toHaveLength(before);
+
+    h.click(viewBtn(h, "preview"));
+    await h.flush(6);
+    expect(mermaidStub.runCalls.length).toBeGreaterThan(before);
+  });
+
+  test("行番号と並び順がずれる文書でも、保存待ちの操作が押したチェックに残る", async () => {
+    h = await bootTasks("# 見出し\n\n- [ ] one\n- [ ] two\n- [ ] three\n");
+    const saves = holdSaves();
+    toggle(0);
+    toggle(1);
+    h.click(themeBtn(h, "dark"));
+    await h.flush(6);
+    expect(checks()).toEqual([true, true, false]);
+    await saves.releaseNext();
+    await saves.releaseNext();
+    await h.flush(6);
+    expect(checks()).toEqual([true, true, false]);
+    expect(h.files["README.md"]?.raw).toBe("# 見出し\n\n- [x] one\n- [x] two\n- [ ] three\n");
   });
 
   test("ソースに対応する行が無ければチェックを戻す", async () => {
@@ -990,5 +1058,118 @@ describe("タスクリストのチェックで表示を作り直さない", () =
     toggle(0);
     await h.flush(6);
     expect(h.files["README.md"]?.raw).toBe("- [x] one\n- [x] two\n- [ ] three\n");
+  });
+});
+
+describe("クリックした行だけを書き換える (Issue #190)", () => {
+  const render = (raw: string) => renderMarkdown(raw, { taskKey: "KEY" });
+  const boxes = () => h.qa<HTMLInputElement>('#preview input[type="checkbox"]');
+  const posts = () => h.fetchCalls.filter((c) => c.url === "/api/file" && c.method === "POST");
+
+  async function bootMarkdown(raw: string) {
+    h = await boot({ files: { "README.md": { raw, html: await render(raw), sha: "sha-1" } } });
+    h.renderHtml = render;
+  }
+
+  async function click(index: number) {
+    boxes()[index]?.click();
+    await h.flush(6);
+  }
+
+  for (const [label, raw, index, saved] of [
+    ["引用の中", "> - [ ] q\n\n- [ ] a\n", 0, "> - [x] q\n\n- [ ] a\n"],
+    ["引用の後ろ", "> - [ ] q\n\n- [ ] a\n", 1, "> - [ ] q\n\n- [x] a\n"],
+    ["引用の入れ子", "> > - [ ] q\n\n- [ ] a\n", 0, "> > - [x] q\n\n- [ ] a\n"],
+    ["入れ子の先頭", "- - [ ] n\n- [ ] a\n", 0, "- - [x] n\n- [ ] a\n"],
+    [
+      "字下げしたコードの後ろ",
+      "文\n\n    - [ ] code\n\n- [ ] a\n",
+      0,
+      "文\n\n    - [ ] code\n\n- [x] a\n",
+    ],
+    ["直後に空白が無い行の後ろ", "- [ ]a\n- [ ] b\n", 0, "- [ ]a\n- [x] b\n"],
+    [
+      "HTML コメントの後ろ",
+      "<!--\n- [ ] c\n-->\n\n- [ ] a\n",
+      0,
+      "<!--\n- [ ] c\n-->\n\n- [x] a\n",
+    ],
+    ["中身の無い項目の後ろ", "- [ ]\n- [ ] a\n", 0, "- [ ]\n- [x] a\n"],
+    ["コードの囲みで始まる項目の後ろ", "- [ ] ```\n- [ ] a\n", 1, "- [ ] ```\n- [x] a\n"],
+    ["コードブロックの後ろ", "```\n- [ ] c\n```\n- [ ] a\n", 0, "```\n- [ ] c\n```\n- [x] a\n"],
+    ["番号付きと大文字の [X]", "1. [ ] a\n2. [X] b\n", 1, "1. [ ] a\n2. [ ] b\n"],
+    ["CRLF", "> - [ ] q\r\n\r\n- [ ] a\r\n", 1, "> - [ ] q\r\n\r\n- [x] a\r\n"],
+    [
+      "YAML のメタデータの後ろ",
+      "---\ntitle: x\n---\n\n> - [ ] q\n",
+      0,
+      "---\ntitle: x\n---\n\n> - [x] q\n",
+    ],
+    ["同じ文言の 2 つ目", "- [ ] a\n- [ ] a\n", 1, "- [ ] a\n- [x] a\n"],
+  ] as const) {
+    test(label, async () => {
+      await bootMarkdown(raw);
+      const before = boxes().map((box) => box.checked);
+      await click(index);
+      expect(h.files["README.md"]?.raw).toBe(saved);
+      expect(boxes().map((box) => box.checked)).toEqual(
+        before.map((checked, i) => (i === index ? !checked : checked)),
+      );
+    });
+  }
+
+  test("HTML で直接書いたチェックボックスは、行番号をまねて書いても押せない", async () => {
+    await bootMarkdown(
+      [
+        '<input type="checkbox">',
+        "",
+        '<input type="checkbox" data-task-line="7">',
+        "",
+        '<input type="checkbox" data-task-key0="7" data-task-="7" data-task-undefined="7">',
+        "",
+        "- [ ] a",
+        "",
+      ].join("\n"),
+    );
+    expect(boxes().map((box) => box.disabled)).toEqual([true, true, true, false]);
+    for (const index of [0, 1, 2]) await click(index);
+    expect(posts()).toHaveLength(0);
+
+    await click(3);
+    expect(h.files["README.md"]?.raw).toContain("- [x] a");
+    expect(boxes().map((box) => box.disabled)).toEqual([true, true, true, false]);
+  });
+
+  test("図の中のチェックボックスは、行番号をまねても、編集モードを出入りしても、保存につながらない", async () => {
+    await bootMarkdown("- [ ] a\n\n```mermaid\ngraph TD\n```\n");
+    const diagram = h.q("#preview pre.mermaid");
+    diagram.innerHTML = '<input type="checkbox" data-task-line="1">';
+    h.click(h.el("edit-btn"));
+    await h.flush();
+    h.click(h.el("edit-btn"));
+    await h.flush();
+    h.q<HTMLInputElement>("#preview pre.mermaid input").click();
+    await h.flush(6);
+    expect(posts()).toHaveLength(0);
+
+    await click(0);
+    expect(h.files["README.md"]?.raw).toStartWith("- [x] a");
+    expect(diagram.isConnected).toBe(true);
+  });
+
+  test("編集モードを出入りしても、テーマを切り替えても、続けて押せる", async () => {
+    await bootMarkdown('> - [ ] q\n\n<input type="checkbox">\n\n- [ ] a\n');
+    await click(0);
+    h.click(h.el("edit-btn"));
+    await h.flush();
+    expect(boxes().every((box) => box.disabled)).toBe(true);
+    h.click(h.el("edit-btn"));
+    await h.flush();
+    expect(boxes().map((box) => box.disabled)).toEqual([false, true, false]);
+    await click(2);
+    h.click(themeBtn(h, "dark"));
+    await h.flush(6);
+    await click(0);
+    expect(h.files["README.md"]?.raw).toBe('> - [ ] q\n\n<input type="checkbox">\n\n- [x] a\n');
   });
 });
