@@ -16,9 +16,8 @@ import { openFile, readFile, treeItem, writeFile } from "./helpers.ts";
  *
  * **WebSocket（ライブリロード）は意図的に入れていない。** `playwright.config.ts` は
  * 実 WS を E2E の守備範囲に挙げているが、外部からの書き込みを再現するには fixture を
- * 直に書き換える必要があり、**chokidar が取りこぼしうる**（Issue #119 の実測: 直書きは
- * 20/20 届くが、`writeFileAtomic` 経由は 5 回に 4 回落ちる）。待ち条件を誤ると
- * Issue #45 の flaky を再び持ち込むので、**#119 が解けるまで保留**する。
+ * 直に書き換える必要があり、待ち条件を誤ると Issue #45 の flaky を再び持ち込む。
+ * 保留の理由だった変更の取りこぼし（Issue #119）は、Bun 1.4.0 以上を必須にして解消した (#138)。
  * なお API 経由の保存は `saveMark` が watcher を抑止するので、WS は 1 通も飛ばない。
  *
  * ## flaky を持ち込まないために

@@ -12,7 +12,8 @@
  * ## なぜ残すか
  *
  * `writeFileAtomic` (Issue #101) は temp へ書いてから rename で差し替えるが、**この経路の
- * 変更を watcher が取りこぼしていた**（#119 で rename の直前に待って解消）。
+ * 変更を watcher が取りこぼしていた**（#119 で rename の直前に待って避け、#138 で
+ * Bun 1.4.0 以上を必須にして待ちを外した）。
  * #122 までに **同じ計測を 2 度間違えた**:
  *
  * 1. 1 回きりの計測で「chokidar は既存ファイルへの rename で `change` を発火しない」と
@@ -25,13 +26,16 @@
  *
  * ## 原因は Bun の `fs.watch`（chokidar ではない）
  *
- * chokidar を通さず素の `node:fs` の `watch` だけで測ると、**Bun は間隔 0ms で 0/10、
- * Node は 10/10**（同じスクリプト・同じマシン）。chokidar の `atomic` /
- * `alwaysStat` / `awaitWriteFinish` が効かないのは、いずれも**イベントが届いて
- * 初めて動く**分岐だから。`usePolling` だけが効くのは `fs.watchFile` に分岐して
- * **`fs.watch` を経路から外す**ため。詳細と上流への報告は **#138**。
+ * chokidar を通さず素の `node:fs` の `watch` だけで、間隔を空けずに測ると、**変更後の
+ * ファイル名が届くのは Bun 1.3.12 と 1.3.14 ではほぼ 0/20、1.4.0 以上と Node では 20/20**
+ * （同じスクリプト・同じマシン）。このうち 1.3.14 は一時ファイルの通知が 2 度届き、
+ * chokidar が調べ直すので、**chokidar を通すと取りこぼすのは 1.3.12 だけ**。
  *
- * **つまり境界の値を左右するのは Bun の版。** `bun upgrade` のあとに疑うならここを回す。
+ * chokidar の `atomic` / `alwaysStat` / `awaitWriteFinish` が 1.3.12 で効かないのは、
+ * いずれも**イベントが届いて初めて動く**分岐だから。`usePolling` だけが効くのは
+ * `fs.watchFile` に分岐して **`fs.watch` を経路から外す**ため。詳細は **#138**。
+ *
+ * **つまり届くかどうかを左右するのは Bun の版。** `bun upgrade` のあとに疑うならここを回す。
  *
  * ## 測り方の方針（過去 2 回の失敗が全部ここに効いている）
  *
@@ -53,7 +57,7 @@ import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { watch } from "chokidar";
-import { WATCH_GAP_MS, writeFileAtomic } from "../src/util/atomic-write.ts";
+import { writeFileAtomic } from "../src/util/atomic-write.ts";
 
 /** イベントが来なくなってから、この時間だけ静かなら試行を閉じる */
 const QUIET_MS = 300;
@@ -91,7 +95,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
  * イベントが `QUIET_MS` 止まるまで待つ。試行境界の染み出しを防ぐ。
  *
  * **1 件も来ない試行は `FIRST_EVENT_MS` で切り上げる。** そうしないと取りこぼし条件
- * （間隔 0ms は 1 件も飛ばない）が毎回 `MAX_WAIT_MS` を使い切り、全体の実行時間が
+ * （Bun 1.3.12 の間隔 0ms は 1 件も飛ばない）が毎回 `MAX_WAIT_MS` を使い切り、全体の実行時間が
  * 数倍になる（実測: 20 試行 × 8 条件 × 2 パスで 15 分を超えた）。
  */
 const settle = async () => {
@@ -150,16 +154,7 @@ const conditions: Array<[string, (i: number) => Promise<void>]> = [
         },
       ] as [string, (i: number) => Promise<void>],
   ),
-  // **修正前と修正後を並べる。** 既定だけを測ると「間隔 5ms」と同じものを二度測るだけになり、
-  // このスクリプトが本来見たかった取りこぼしが表から消える (Issue #119)
-  [
-    "writeFileAtomic（gapMs=0・修正前）",
-    async (i) => void (await writeFileAtomic(target, `a${i}\n`, { gapMs: 0 })),
-  ],
-  [
-    `writeFileAtomic（既定 ${WATCH_GAP_MS}ms）`,
-    async (i) => void (await writeFileAtomic(target, `a${i}\n`)),
-  ],
+  ["writeFileAtomic", async (i) => void (await writeFileAtomic(target, `a${i}\n`))],
 ];
 
 try {
