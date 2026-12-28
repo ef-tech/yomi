@@ -257,6 +257,7 @@ export interface AppHarness {
   fetchCalls: FetchCall[];
   /** 応答の差し替えフック */
   intercept: FetchInterceptor | null;
+  holdResponses(isHeld: (url: string, method: string) => boolean): () => Promise<void>;
   /** pushState / replaceState の記録 */
   historyCalls: HistoryCall[];
   /** window.confirm の戻り値 */
@@ -618,7 +619,7 @@ export async function bootApp(options: BootOptions = {}): Promise<AppHarness> {
   };
 
   /** フェイクサーバ。実 API (src/server.ts) の応答形だけを模す。 */
-  const fakeFetch = async (input: unknown, init?: RequestInit): Promise<Response> => {
+  const answer = async (input: unknown, init?: RequestInit): Promise<Response> => {
     const url = String(input);
     const method = (init?.method ?? "GET").toUpperCase();
     let body: Record<string, unknown> | null = null;
@@ -704,17 +705,25 @@ export async function bootApp(options: BootOptions = {}): Promise<AppHarness> {
         });
       }
       const raw = String(body?.body ?? "");
-      state.shaCounter += 1;
       const next: FakeFile = {
         raw,
         html: await state.renderHtml(raw),
-        sha: `sha-${path}-${state.shaCounter}`,
+        sha: `sha-${raw}`,
       };
       state.files[path] = next;
       return reply(200, { path, raw: next.raw, ...withNewTaskKey(next.html), sha: next.sha });
     }
 
     return reply(404, { error: "no route", code: "not_found" });
+  };
+
+  type Hold = { isHeld: (url: string, method: string) => boolean; waiting: (() => void)[] };
+  const holds: Hold[] = [];
+  const fakeFetch = async (input: unknown, init?: RequestInit): Promise<Response> => {
+    const response = await answer(input, init);
+    const hold = holds.find(({ isHeld }) => isHeld(String(input), init?.method ?? "GET"));
+    if (hold) await new Promise<void>((resolve) => hold.waiting.push(resolve));
+    return response;
   };
 
   // app.js が読む global を差し込む。**動的 import より前**でなければならない
@@ -829,6 +838,16 @@ export async function bootApp(options: BootOptions = {}): Promise<AppHarness> {
     },
     set intercept(fn: FetchInterceptor | null) {
       state.intercept = fn;
+    },
+    holdResponses: (isHeld) => {
+      const waiting: Hold["waiting"] = [];
+      holds.unshift({ isHeld, waiting });
+      return async () => {
+        const respond = waiting.shift();
+        if (!respond) throw new Error("止めている応答がありません");
+        respond();
+        await harness.flush(6);
+      };
     },
     historyCalls,
     get confirmResult() {

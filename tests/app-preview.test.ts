@@ -879,7 +879,10 @@ describe("タスクリストのチェックで表示を作り直さない", () =
     await saves.releaseNext();
     expect(h.files["README.md"]?.raw).toBe("- [x] one\n- [ ] two\n- [x] three\n");
     expect(checks()).toEqual([true, false, true]);
-    expect(posts().map((c) => c.body?.baseSha)).toEqual(["sha-1", "sha-README.md-1"]);
+    expect(posts().map((c) => c.body?.baseSha)).toEqual([
+      "sha-1",
+      "sha-- [x] one\n- [ ] two\n- [ ] three\n",
+    ]);
   });
 
   test("保存待ちの間に同じチェックをもう一度押すと元に戻る", async () => {

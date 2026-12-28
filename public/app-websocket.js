@@ -17,6 +17,7 @@ const WS_RETRY_MAX = 5000;
 /** @param {import("./app-context.js").Ctx} ctx */
 export function createWebSocketClient(ctx) {
   let retryDelay = WS_RETRY_INITIAL;
+  let lastReloadId = 0;
 
   /**
    * @param {{ type?: string, path?: string } | null | undefined} msg
@@ -28,15 +29,33 @@ export function createWebSocketClient(ctx) {
 
     const changedPath = msg.path;
     if (msg.type === "changed" && changedPath && changedPath === state.currentPath) {
+      const saving = ctx.editor.pendingEditSave(changedPath);
+      if (saving) {
+        await saving;
+        return handleLiveEvent(msg);
+      }
       const wasEditing = state.editing;
+      const shownSha = state.currentSha;
+      const saveCount = ctx.editor.editSaveCount();
+      const reloadId = ++lastReloadId;
+      const isStale = () =>
+        state.editing !== wasEditing ||
+        state.currentSha !== shownSha ||
+        ctx.editor.editSaveCount() !== saveCount;
       if (wasEditing) {
         // 編集中にライブリロードが来た = 外部で書き換えられた可能性。
         // 編集内容を保護するため、サーバの最新を取得して競合バナーを出す。
         try {
           /** @type {import("./api-types.js").ConflictPayload} */
           const latest = await fetchJson(`/api/file?path=${encodeURIComponent(changedPath)}`);
-          if (state.currentPath !== changedPath) return;
-          if (state.editing !== wasEditing) return handleLiveEvent(msg);
+          if (state.currentPath !== changedPath || reloadId !== lastReloadId) return;
+          if (isStale()) return handleLiveEvent(msg);
+          if (latest.sha === shownSha) {
+            if (ctx.els.conflictBanner.hidden) return;
+            ctx.editor.hideConflict();
+            ctx.setStatus("ok", t("status.reloaded", { path: changedPath }));
+            return;
+          }
           ctx.editor.showConflict(latest, ctx.els.editor.value);
           ctx.setStatus("error", t("status.fileUpdatedElsewhere"));
         } catch (err) {
@@ -44,13 +63,10 @@ export function createWebSocketClient(ctx) {
         }
         return;
       }
-      const shownSha = state.currentSha;
       try {
         const data = await ctx.document.loadFile(changedPath);
-        if (state.currentPath !== changedPath) return;
-        if (state.editing !== wasEditing || state.currentSha !== shownSha) {
-          return handleLiveEvent(msg);
-        }
+        if (state.currentPath !== changedPath || reloadId !== lastReloadId) return;
+        if (isStale()) return handleLiveEvent(msg);
         ctx.document.applyFile(data, { keepPlace: true });
         ctx.setStatus("ok", t("status.reloaded", { path: data.path }));
       } catch (err) {
