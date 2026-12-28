@@ -1,0 +1,80 @@
+import { expect, type Page, test } from "@playwright/test";
+import { readFile, writeFile } from "./helpers.ts";
+
+const PATH = "docs/tasks.md";
+const LABEL = "手順 6-3";
+
+let original: string | null = null;
+
+const taskBox = (page: Page, label: string) =>
+  page.locator("#preview li", { hasText: label }).locator("input");
+
+async function openTasks(page: Page, viewMode: "preview" | "split") {
+  await page.addInitScript((mode) => localStorage.setItem("yomi:viewMode:v1", mode), viewMode);
+  await page.goto(`/?path=${encodeURIComponent(PATH)}`);
+  await expect(page.locator("#current-path")).toHaveText(PATH);
+  await expect(page.locator("#preview pre.mermaid svg")).toHaveCount(1);
+  original = await readFile(page, PATH);
+}
+
+const positions = (page: Page) =>
+  page.evaluate(() => ({
+    preview: document.getElementById("preview")?.scrollTop,
+    source: document.getElementById("source")?.scrollTop,
+  }));
+
+async function settledPositions(page: Page) {
+  let last = await positions(page);
+  await expect
+    .poll(async () => {
+      const now = await positions(page);
+      const same = JSON.stringify(now) === JSON.stringify(last);
+      last = now;
+      return same;
+    })
+    .toBe(true);
+  return last;
+}
+
+test.afterEach(async ({ page }) => {
+  if (original !== null) await writeFile(page, PATH, original);
+  original = null;
+});
+
+for (const viewMode of ["preview", "split"] as const) {
+  test(`${viewMode} でチェックを押しても、位置・図・フォーカスがそのまま残る`, async ({ page }) => {
+    await openTasks(page, viewMode);
+    const box = taskBox(page, LABEL);
+    const diagram = await page.locator("#preview pre.mermaid svg").elementHandle();
+    await box.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    await box.focus();
+    const before = await settledPositions(page);
+    expect(before.preview).toBeGreaterThan(0);
+    if (viewMode === "split") expect(before.source).toBeGreaterThan(0);
+
+    await page.keyboard.press("Space");
+    await expect(page.locator("#source")).toContainText(`- [x] ${LABEL}`);
+
+    expect(await settledPositions(page)).toEqual(before);
+    await expect(box).toBeChecked();
+    await expect(box).toBeFocused();
+    expect(await diagram?.evaluate((el) => el.isConnected)).toBe(true);
+    expect(await readFile(page, PATH)).toContain(`- [x] ${LABEL}`);
+  });
+}
+
+test("続けてチェックを押すと、すべてファイルに保存される", async ({ page }) => {
+  await openTasks(page, "preview");
+  const labels = ["手順 1-1", "手順 1-2", "手順 1-3", "手順 2-1", "手順 2-2"];
+  await page.evaluate((targets) => {
+    for (const li of document.querySelectorAll("#preview li")) {
+      if (targets.includes(li.textContent?.trim() ?? "")) li.querySelector("input")?.click();
+    }
+  }, labels);
+
+  await expect.poll(async () => (await readFile(page, PATH)).match(/- \[x\]/g)?.length).toBe(5);
+  const saved = await readFile(page, PATH);
+  for (const label of labels) expect(saved).toContain(`- [x] ${label}`);
+  await expect(page.locator("#preview input:checked")).toHaveCount(5);
+  await expect(page.locator("#conflict-banner")).toBeHidden();
+});
