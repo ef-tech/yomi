@@ -91,6 +91,7 @@ export function createEditor(ctx) {
   function enterEditMode() {
     if (!state.currentPath) return;
     ctx.preview.cancelJump();
+    ctx.place.remember();
     state.editing = true;
     els.contentBody.classList.add("is-editing");
     els.editor.value = state.currentRaw;
@@ -112,8 +113,10 @@ export function createEditor(ctx) {
   }
 
   function exitEditMode() {
+    ctx.place.remember();
     state.editing = false;
     els.contentBody.classList.remove("is-editing");
+    ctx.place.hold();
     els.editor.hidden = true;
     els.editBtn.setAttribute("aria-pressed", "false");
     // Issue #30: スマホ用 overflow menu の編集ボタンも同期
@@ -182,10 +185,11 @@ export function createEditor(ctx) {
       if (overrideBody !== null) {
         // エディタ以外の経路。**applyFile に任せる** —— チェックボックスの再 attach や
         // TOC の作り直しまで含めて、通常のファイル反映と同じ状態に戻す
-        ctx.document.applyFile(data);
+        ctx.document.applyFile(data, { keepPlace: true });
         ctx.setStatus("ok", t("status.saved", { path: state.currentPath }));
         return true;
       }
+      ctx.place.remember();
       state.currentRaw = data.raw;
       state.currentHtml = sanitizeFile(data);
       state.currentSha = data.sha;
@@ -195,6 +199,7 @@ export function createEditor(ctx) {
       ctx.preview.setPreviewHtml(state.currentHtml);
       if (state.viewMode !== "md") ctx.preview.renderMermaid().catch(() => {});
       els.source.textContent = data.raw;
+      ctx.place.hold();
       ctx.setStatus("ok", t("status.saved", { path: state.currentPath }));
       return true;
     } catch (err) {
@@ -277,6 +282,7 @@ export function createEditor(ctx) {
   function takeServerVersion() {
     if (!conflictServerSnapshot) return;
     const snap = conflictServerSnapshot;
+    ctx.place.remember();
     state.currentRaw = snap.raw ?? "";
     state.currentHtml = sanitizeFile(snap);
     state.currentSha = snap.sha ?? null;
@@ -285,6 +291,8 @@ export function createEditor(ctx) {
     ctx.preview.setPreviewHtml(state.currentHtml);
     els.source.textContent = state.currentRaw;
     if (state.viewMode !== "md") ctx.preview.renderMermaid().catch(() => {});
+    ctx.place.hold();
+    ctx.preview.refreshToc();
     hideConflict();
     ctx.setStatus("ok", t("status.serverTaken"));
   }

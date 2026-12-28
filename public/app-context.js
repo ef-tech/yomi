@@ -467,5 +467,6 @@ export function createStatus(ctx) {
  *   yomiignore: ReturnType<typeof import("./app-yomiignore.js").createYomiignorePanel>,
  *   codeCopy: ReturnType<typeof import("./app-code-copy.js").createCodeCopy>,
  *   imageFit: ReturnType<typeof import("./app-image-fit.js").createImageFit>,
+ *   place: ReturnType<typeof import("./app-place.js").createPlace>,
  * }} Ctx
  */
