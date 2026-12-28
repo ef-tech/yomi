@@ -788,6 +788,136 @@ describe("再読込の応答を待っている間の操作", () => {
     expect(h.el("conflict-banner").hidden).toBe(true);
   });
 
+  describe("保存の応答を待っている間に別のファイルへ移ったとき", () => {
+    const TASK = "- [ ] 買い物";
+    const GUIDE = doc(...SECTIONS);
+
+    async function moveToGuideWhile(save: () => void) {
+      const respond = delayReload();
+      save();
+      h.click(h.treeItem("docs/guide.md"));
+      await h.flush(6);
+      scrollTo(preview(), 1130);
+      respond();
+      await h.flush(8);
+    }
+
+    function expectGuideUntouched() {
+      expect(h.el("current-path").textContent).toBe("docs/guide.md");
+      expect(source().textContent).toBe(GUIDE);
+      expect(preview().textContent).not.toContain("書き足し");
+      expect(preview().textContent).not.toContain("買い物");
+      expect(preview().scrollTop).toBe(1130);
+      expect(h.el("conflict-banner").hidden).toBe(true);
+    }
+
+    test("編集の保存は、移った先の表示を変えない", async () => {
+      await boot(doc(...SECTIONS));
+      h.window.confirm = () => true;
+      await edit((raw) => `${raw}\n書き足し`);
+      await moveToGuideWhile(() => h.click(h.el("edit-btn")));
+      expectGuideUntouched();
+      expect(h.files["README.md"]?.raw).toContain("書き足し");
+      expect(h.el("status").textContent).toContain("README.md");
+    });
+
+    test("移った先で始めた編集を、保存の応答で終わらせない", async () => {
+      await boot(doc(...SECTIONS));
+      h.window.confirm = () => true;
+      await edit((raw) => `${raw}\n書き足し`);
+      const respond = delayReload();
+      h.click(h.el("edit-btn"));
+      h.click(h.treeItem("docs/guide.md"));
+      await h.flush(6);
+      await edit((raw) => `${raw}\n別の書き足し`);
+      respond();
+      await h.flush(8);
+      expect(h.el("editor").hidden).toBe(false);
+      expect(h.el<HTMLTextAreaElement>("editor").value).toBe(`${GUIDE}\n別の書き足し`);
+    });
+
+    test("別のファイルから戻って始めた編集も、前の保存の応答で終わらせない", async () => {
+      await boot(doc(...SECTIONS));
+      h.window.confirm = () => true;
+      await edit((raw) => `${raw}\n書き足し`);
+      const respond = delayReload();
+      h.click(h.el("edit-btn"));
+      h.click(h.treeItem("docs/guide.md"));
+      await h.flush(6);
+      h.click(h.treeItem("README.md"));
+      await h.flush(6);
+      await edit((raw) => `${raw}\n戻ってからの書き足し`);
+      respond();
+      await h.flush(8);
+      expect(h.el("editor").hidden).toBe(false);
+      expect(h.el<HTMLTextAreaElement>("editor").value).toContain("戻ってからの書き足し");
+      expect(h.el("conflict-banner").hidden).toBe(true);
+    });
+
+    describe("保存を待つ間に、編集をやめたとき", () => {
+      async function discardWhileSaving() {
+        await boot(doc(...SECTIONS));
+        h.window.confirm = () => true;
+        await edit((raw) => `${raw}\n書き足し`);
+        const respond = delayReload();
+        h.click(h.el("edit-btn"));
+        h.click(h.el("discard-btn"));
+        await h.flush(4);
+        expect(h.el("editor").hidden).toBe(true);
+        return respond;
+      }
+
+      test("そのままなら、保存した内容を表示する", async () => {
+        const respond = await discardWhileSaving();
+        respond();
+        await h.flush(8);
+        expect(source().textContent).toContain("書き足し");
+      });
+
+      test("編集をやり直してやめたあとでも、保存した内容を表示する", async () => {
+        const respond = await discardWhileSaving();
+        h.click(h.el("edit-btn"));
+        await h.flush();
+        h.click(h.el("edit-btn"));
+        await h.flush(4);
+        respond();
+        await h.flush(8);
+        expect(source().textContent).toContain("書き足し");
+      });
+
+      test("編集をやり直していたら、書きかけを残して競合を知らせる", async () => {
+        const respond = await discardWhileSaving();
+        await edit((raw) => `${raw}\nやり直しの書き足し`);
+        respond();
+        await h.flush(8);
+        expect(h.el("editor").hidden).toBe(false);
+        expect(h.el<HTMLTextAreaElement>("editor").value).toContain("やり直しの書き足し");
+        expect(h.el("conflict-banner").hidden).toBe(false);
+        h.click(h.el("conflict-take-server"));
+        expect(h.el<HTMLTextAreaElement>("editor").value).toBe(`${doc(...SECTIONS)}\n書き足し`);
+      });
+    });
+
+    test("保存が競合しても、移った先で競合を知らせず、失敗したファイルの名前を出す", async () => {
+      await boot(doc(...SECTIONS));
+      h.window.confirm = () => true;
+      await edit((raw) => `${raw}\n書き足し`);
+      writeOutside(doc(section("零"), ...SECTIONS));
+      await moveToGuideWhile(() => h.click(h.el("edit-btn")));
+      expectGuideUntouched();
+      expect(h.el("status").textContent).toContain("README.md を保存できませんでした");
+    });
+
+    test("強制上書きでも、もとのファイルへ引き戻さない", async () => {
+      await boot(doc(TASK, ...SECTIONS));
+      writeOutside(doc(TASK, section("零"), ...SECTIONS));
+      h.click(h.q("#preview input"));
+      await h.flush(6);
+      await moveToGuideWhile(() => h.click(h.el("conflict-overwrite")));
+      expectGuideUntouched();
+    });
+  });
+
   test("編集を終えたら、競合ではなく新しい内容を表示する", async () => {
     await boot(doc(...SECTIONS));
     h.click(h.el("edit-btn"));

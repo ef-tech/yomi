@@ -29,6 +29,7 @@ export function createEditor(ctx) {
 
   /** @type {FilePayload | null} 409 で受け取ったサーバ側スナップショット (取り込み時に使う)。 */
   let conflictServerSnapshot = null;
+  let editId = 0;
 
   /** 編集モードの状態に応じて編集ボタン / overflow ボタンの表記を現在言語で設定する。 */
   function syncEditButtonLabels() {
@@ -92,6 +93,7 @@ export function createEditor(ctx) {
     if (!state.currentPath) return;
     ctx.preview.cancelJump();
     ctx.place.remember();
+    editId++;
     state.editing = true;
     els.contentBody.classList.add("is-editing");
     els.editor.value = state.currentRaw;
@@ -172,6 +174,9 @@ export function createEditor(ctx) {
     /** @type {{ path: string, body: string, baseSha?: string }} */
     const payload = { path: state.currentPath, body };
     if (!force && state.currentSha) payload.baseSha = state.currentSha;
+    const savingEditId = editId;
+    const isReEditing = () => state.editing && editId !== savingEditId;
+    const hasMovedOn = () => state.currentPath !== payload.path || isReEditing();
 
     try {
       // 保存の応答は Markdown 専用（テキストには書き込めない。Issue #155）
@@ -181,6 +186,14 @@ export function createEditor(ctx) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
+      if (hasMovedOn()) {
+        ctx.setStatus("ok", t("status.saved", { path: payload.path }));
+        if (state.currentPath === payload.path && state.currentSha !== data.sha) {
+          showConflict(/** @type {FilePayload} */ (data), els.editor.value);
+          ctx.setStatus("error", t("status.fileUpdatedElsewhere"));
+        }
+        return false;
+      }
       hideConflict();
       if (overrideBody !== null) {
         // エディタ以外の経路。**applyFile に任せる** —— チェックボックスの再 attach や
@@ -204,7 +217,10 @@ export function createEditor(ctx) {
       return true;
     } catch (err) {
       const e = /** @type {import("./app-context.js").ApiError} */ (err);
-      if (e.status === 409 && e.payload) {
+      if (hasMovedOn()) {
+        const { path } = payload;
+        ctx.setStatus("error", t("status.fileSaveFailed", { path, msg: errorText(err) }));
+      } else if (e.status === 409 && e.payload) {
         showConflict(/** @type {FilePayload} */ (e.payload), body);
         ctx.setStatus("error", t("status.conflict"));
       } else {
