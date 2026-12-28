@@ -458,6 +458,19 @@ describe("タスクリストのチェックで表示を作り直さない", () =
     };
   }
 
+  async function saveInMdView(body: string) {
+    h.click(viewBtn(h, "md"));
+    h.click(h.el("edit-btn"));
+    await h.flush();
+    const editor = h.el<HTMLTextAreaElement>("editor");
+    editor.value = body;
+    editor.dispatchEvent(new h.window.Event("input", { bubbles: true }));
+    h.click(h.el("edit-btn"));
+    await h.flush(6);
+    h.click(viewBtn(h, "split"));
+    await h.flush(6);
+  }
+
   function failPostNumber(target: number, status: number, body: unknown) {
     let count = 0;
     h.intercept = (url, method) => {
@@ -873,16 +886,7 @@ describe("タスクリストのチェックで表示を作り直さない", () =
   ] as const) {
     test(`MD 表示で${label}て保存したあとにチェックを押すと、保存された内容で作り直す`, async () => {
       h = await bootTasks();
-      h.click(viewBtn(h, "md"));
-      h.click(h.el("edit-btn"));
-      await h.flush();
-      const editor = h.el<HTMLTextAreaElement>("editor");
-      editor.value = edited;
-      editor.dispatchEvent(new h.window.Event("input", { bubbles: true }));
-      h.click(h.el("edit-btn"));
-      await h.flush(6);
-      h.click(viewBtn(h, "split"));
-      await h.flush(6);
+      await saveInMdView(edited);
 
       toggle(0);
       await h.flush(6);
@@ -891,6 +895,22 @@ describe("タスクリストのチェックで表示を作り直さない", () =
       expect(checks()).toEqual(expected.map((_, i) => i === 0));
     });
   }
+
+  test("MD 表示で編集・保存したあとのチェックが保存に失敗したら、保存されている内容で作り直す", async () => {
+    h = await bootTasks();
+    await saveInMdView("- [ ] two\n- [x] one\n- [ ] three\n");
+    failPostNumber(1, 500, { error: "boom" });
+
+    toggle(0);
+    await h.flush(6);
+    expect(h.qa("#preview li").map((li) => li.textContent?.trim())).toEqual([
+      "two",
+      "one",
+      "three",
+    ]);
+    expect(checks()).toEqual([false, true, false]);
+    expect(h.el("status").textContent).toContain("boom");
+  });
 
   test("保存の応答に危険な HTML があっても、作り直したときに持ち込まない", async () => {
     h = await bootTasks();
