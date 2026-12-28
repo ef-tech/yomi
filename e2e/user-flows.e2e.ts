@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { openFile, readFile, treeItem, writeFile } from "./helpers.ts";
 
 /**
@@ -301,6 +301,64 @@ test("TOC とクイックオープンがショートカットで開閉できる"
   await expect(page.locator("#quick-open")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.locator("#quick-open")).toBeHidden();
+});
+
+async function expectAtTop(heading: Locator) {
+  await expect
+    .poll(() =>
+      heading.evaluate((el) => {
+        const pane = el.closest("#preview") as HTMLElement;
+        return Math.abs(el.getBoundingClientRect().top - pane.getBoundingClientRect().top);
+      }),
+    )
+    .toBeLessThan(2);
+}
+
+test("スマホ幅では、目次の見出しを押すと目次が閉じて移動先が見える", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator("#menu-btn").click();
+  await openFile(page, "docs/outline.md");
+  const panel = page.locator("#toc-panel");
+  const target = page.locator("#preview h2", { hasText: "節 2" });
+
+  await page.locator("#toc-fab").click();
+  await expect(panel).toBeVisible();
+  await expect(target).not.toBeInViewport();
+  await page.locator("#toc-list button", { hasText: "節 2" }).click();
+  await expect(panel).toBeHidden();
+  await expectAtTop(target);
+
+  await page.reload();
+  await expect(target).toBeAttached();
+  await expect(panel).toBeHidden();
+});
+
+test("スマホ幅の MD 表示で目次の見出しを押すと、プレビューで移動先が見える", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator("#menu-btn").click();
+  await openFile(page, "docs/outline.md");
+  const panel = page.locator("#toc-panel");
+  const body = page.locator("#content-body");
+  const target = page.locator("#preview h2", { hasText: "節 2" });
+
+  await page.locator("#overflow-btn").click();
+  await page.locator('.overflow-view-btn[data-mode="md"]').click();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#overflow-menu")).toBeHidden();
+  await page.locator("#toc-fab").click();
+  await expect(panel).toBeVisible();
+
+  await page.reload();
+  await expect(panel).toBeVisible();
+  await expect(body).toHaveAttribute("data-mode", "md");
+  await page.locator("#toc-list button", { hasText: "節 2" }).click();
+  await expect(panel).toBeHidden();
+  await expect(body).toHaveAttribute("data-mode", "preview");
+  await expectAtTop(target);
+
+  await page.reload();
+  await expect(body).toHaveAttribute("data-mode", "md");
+  await expect(panel).toBeHidden();
 });
 
 // ───────────────────────────────────────────────────────────
