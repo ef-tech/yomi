@@ -243,6 +243,7 @@ export function createDocument(ctx) {
     if (unsavedText() !== agreedToDiscard && !ctx.editor.confirmLeaveEdit()) return false;
 
     applyFile(data);
+    ctx.mobile.showTopbar();
     scrollIntoHash(hash);
     // スマホ表示ではファイル選択後に sidebar overlay を自動で閉じる
     if (mode === "push") ctx.mobile.closeSidebarIfMobile();
@@ -314,6 +315,7 @@ export function createDocument(ctx) {
       try {
         const data = await loadFile(target.path);
         applyFile(data);
+        ctx.mobile.showTopbar();
         scrollIntoHash(target.hash);
         ctx.setStatus("ok", t("status.showing", { path: data.path }));
       } catch (err) {

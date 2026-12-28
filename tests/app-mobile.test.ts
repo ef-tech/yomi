@@ -5,7 +5,7 @@
  * スマホ幅 (max-width: 767px) でだけ働く振る舞いを固定する。
  */
 
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { type AppHarness, bootApp, resetAppEnvironment } from "./helpers/app-harness.ts";
 
 let h: AppHarness;
@@ -234,6 +234,45 @@ describe("sticky topbar の自動 hide", () => {
     h = await bootApp({ mobile: false });
     setScrollTop(h.el("preview"), 500);
     expect(h.q(".topbar").classList.contains("is-hidden")).toBe(false);
+  });
+});
+
+describe("隠れている上部のバー (Issue #192)", () => {
+  const isHidden = () => h.q(".topbar").classList.contains("is-hidden");
+
+  beforeEach(async () => {
+    h = await bootApp({ mobile: true });
+    setScrollTop(h.el("preview"), 200);
+    expect(isHidden()).toBe(true);
+  });
+
+  const goBackTo = (path: string) =>
+    h.window.dispatchEvent(
+      new h.window.PopStateEvent("popstate", { state: { path, hash: null, navIndex: 0 } }),
+    );
+
+  test.each([
+    ["別のファイルを開く", () => h.click(h.treeItem("docs/guide.md"))],
+    ["「戻る」で移る", () => goBackTo("docs/guide.md")],
+    ["編集を始める", () => h.click(h.el("overflow-edit"))],
+  ])("%sと出る", async (_name, act) => {
+    act();
+    await h.flush();
+    expect(isHidden()).toBe(false);
+  });
+
+  test("別のファイルを開けなかったら、隠れたまま", async () => {
+    h.intercept = () => ({ status: 404, body: { error: "gone", code: "not_found" } });
+    h.click(h.treeItem("docs/guide.md"));
+    await h.flush();
+    expect(isHidden()).toBe(true);
+  });
+
+  test("表示中のファイルが外で更新されても、隠れたまま", async () => {
+    h.ws.emit({ type: "changed", path: h.el("current-path").textContent ?? "" });
+    await h.flush();
+    expect(h.el("status").textContent).toContain("README.md");
+    expect(isHidden()).toBe(true);
   });
 });
 
