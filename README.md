@@ -43,7 +43,7 @@ bun install -g github:ef-tech/yomi
 ```bash
 bun remove -g yomi
 bun install -g github:ef-tech/yomi            # 最新の main
-bun install -g github:ef-tech/yomi#v0.25.0    # 版を指定する場合（タグ・ブランチ・コミット）
+bun install -g github:ef-tech/yomi#v0.26.0    # 版を指定する場合（タグ・ブランチ・コミット）
 ```
 
 **1.4.0 より前の Bun では、削除せずに別の版で上書きすると失敗します**（1.3.12 で確認。1.4.0 と 1.4.5 では上書きできました）。`error: Package "yomi@github:ef-tech/yomi#…" has a dependency loop`（`DependencyLoop`）と出たら、`bun remove -g yomi` してから入れ直してください。削除しても、各ディレクトリの `.yomiignore` やブラウザ側の表示設定は消えません。
