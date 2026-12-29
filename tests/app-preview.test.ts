@@ -1523,7 +1523,9 @@ describe("並列表示の連動 (Issue #194)", () => {
       )
       .join("");
   const fileOf = (raw: string, sha = "s1"): FakeFile => ({ raw, html: htmlOf(raw), sha });
-  const RAW = lines(100).join("\n");
+  const TAIL = Array.from({ length: 30 }, (_, i) => `末尾 ${i}`);
+  const LAST_HEADING = 99;
+  const RAW = [...lines(100), ...TAIL].join("\n");
 
   let diagramHeight = 0;
   let delivered: Record<Pane, number>;
@@ -1606,7 +1608,7 @@ describe("並列表示の連動 (Issue #194)", () => {
     diagramHeight = 0;
     delivered = { source: 0, preview: 0 };
     h = await boot({
-      files: { "README.md": fileOf(RAW), "docs/guide.md": fileOf(lines(100).join("\n")) },
+      files: { "README.md": fileOf(RAW), "docs/guide.md": fileOf(RAW) },
       storage: { [VIEW_KEY]: "split", ...storage },
     });
     h.renderHtml = htmlOf;
@@ -1640,9 +1642,14 @@ describe("並列表示の連動 (Issue #194)", () => {
       test(`${name} を上端・下端・最後の見出しより下へ動かしても、${when}止まる`, async () => {
         await bootSplit();
         const bottom = pane(name).scrollHeight - PANE_HEIGHT;
-        for (const top of [bottom, 0, lineTop(name, 99) - 1, bottom - 40, bottom]) {
+        const last = lineTop(name, LAST_HEADING);
+        expect(bottom).toBeGreaterThan(last + 40);
+        for (const top of [bottom, 0, last - 1, last + 30, bottom - 5, bottom]) {
           await scroll(name, top, isLate);
-          expect(pane(name).scrollTop).toBe(Math.min(top, bottom));
+          expect(pane(name).scrollTop).toBe(top);
+          const target = other(name);
+          const line = Math.min(top, last) / LINE_HEIGHT[name];
+          expect(Math.abs(pane(target).scrollTop - line * LINE_HEIGHT[target])).toBeLessThan(2);
         }
       });
     }
@@ -1658,12 +1665,14 @@ describe("並列表示の連動 (Issue #194)", () => {
     expectFollowed("preview", 1500);
   });
 
-  test("合わせた側を少しずつ動かしても、連動する", async () => {
+  test("合わせた側を 1px ずつ動かしても、1 回目から連動する", async () => {
     await bootSplit();
     await scroll("source", 400);
     const { preview } = positions();
-    for (let moved = 1; moved <= 30; moved++) await scroll("preview", preview + moved);
-    expectFollowed("preview", preview + 30);
+    for (let moved = 1; moved <= 30; moved++) {
+      await scroll("preview", preview + moved);
+      expectFollowed("preview", preview + moved);
+    }
   });
 
   for (const name of PANES) {
@@ -1722,16 +1731,93 @@ describe("並列表示の連動 (Issue #194)", () => {
     expect(positions().source).toBe(800);
   });
 
+  test("最後の見出しより下では、合わせた側を 1px 戻しただけでも連動する", async () => {
+    await bootSplit();
+    const last = lineTop("preview", LAST_HEADING);
+    await scroll("source", pane("source").scrollHeight - PANE_HEIGHT);
+    expect(positions().preview).toBe(last);
+    await scroll("preview", last - 1);
+    expectFollowed("preview", last - 1);
+  });
+
+  const input = (type: string, target: EventTarget) =>
+    target.dispatchEvent(new h.window.Event(type, { bubbles: true }));
+
   for (const name of PANES) {
     test(`${name} を動かしてから合わせた側の scroll が届くまでに操作しても、位置はずれない`, async () => {
       await bootSplit();
       for (const top of [401, 403, 407]) {
         pane(name).scrollTop = top;
         send(name);
-        pane(other(name)).dispatchEvent(new h.window.Event("wheel", { bubbles: true }));
+        input("wheel", pane(other(name)));
         await deliver();
         expect(pane(name).scrollTop).toBe(top);
       }
+    });
+  }
+
+  for (const type of ["wheel", "pointerdown", "keydown"]) {
+    test(`図で合わせた側が動いたとき、動かした側を続けて操作（${type}）しても、引き戻さない`, async () => {
+      await bootSplit();
+      await scroll("source", 800);
+      diagramHeight = 500;
+      pane("preview").scrollTop += 500;
+      input(type, pane("source"));
+      await deliver();
+      expect(positions().source).toBe(800);
+    });
+  }
+
+  const INPUTS: Record<string, () => void> = {
+    ホイール: () => input("wheel", h.q("#preview h2")),
+    "押す・触れる": () => input("pointerdown", h.q("#preview h2")),
+    中を選んでからのキー: () => input("keydown", h.q("#preview h2")),
+    前に押してからのキー: () => input("keydown", h.window.document.body),
+  };
+  for (const [what, act] of Object.entries(INPUTS)) {
+    for (const isBefore of [true, false]) {
+      const when = isBefore ? "操作してから高さが変わっても" : "高さが変わってから操作しても";
+      test(`合わせた側を${what}で動かすとき、${when}、1 回目から連動する`, async () => {
+        await bootSplit();
+        input("pointerdown", pane("preview"));
+        await scroll("source", 800);
+        const { preview } = positions();
+        if (isBefore) act();
+        diagramHeight = 500;
+        if (!isBefore) act();
+        await scroll("preview", preview + 700);
+        expect(positions().source).toBeGreaterThan(1000);
+      });
+    }
+  }
+
+  const OTHER_INPUTS: Record<string, () => void> = {
+    動かした側を押したあとのキー: () => {
+      input("pointerdown", pane("source"));
+      input("keydown", h.window.document.body);
+    },
+    欄の外を押したあとのキー: () => {
+      input("pointerdown", h.el("toc-btn"));
+      input("keydown", h.window.document.body);
+    },
+    欄の外でのホイール: () => input("wheel", h.el("toc-btn")),
+    もう一度動かした側を動かす操作: () => {
+      input("pointerdown", pane("preview"));
+      pane("source").scrollTop = 800;
+      send("source");
+    },
+  };
+  for (const [what, act] of Object.entries(OTHER_INPUTS)) {
+    test(`${what}は、合わせた側の操作とみなさない`, async () => {
+      await bootSplit();
+      input("pointerdown", pane("preview"));
+      await scroll("source", 700);
+      act();
+      const { source } = positions();
+      diagramHeight = 500;
+      pane("preview").scrollTop += 500;
+      await deliver();
+      expect(positions().source).toBe(source);
     });
   }
 
@@ -1745,8 +1831,7 @@ describe("並列表示の連動 (Issue #194)", () => {
     expect(positions().source).toBeGreaterThan(900);
   });
 
-  test("図を描いている間に動かしても、描き終わったあとの 1 回目から連動する", async () => {
-    await bootSplit();
+  async function openWhileDrawing(body = RAW) {
     let finish = () => {};
     mermaidStub.untilRunFinishes = new Promise((resolve) => {
       finish = () => {
@@ -1754,12 +1839,20 @@ describe("並列表示の連動 (Issue #194)", () => {
         resolve();
       };
     });
-    const raw = `${RAW}\n図`;
-    const html = `${htmlOf(RAW)}<pre class="mermaid">graph TD</pre>`;
-    h.files["docs/guide.md"] = { raw, html, sha: "s2" };
+    h.files["docs/guide.md"] = {
+      raw: `${body}\n図`,
+      html: `${htmlOf(body)}<pre class="mermaid">graph TD</pre>`,
+      sha: "s2",
+    };
     h.click(h.q('#tree .tree-item[title="docs/guide.md"]'));
     await h.flush(6);
     await deliver();
+    return () => finish();
+  }
+
+  test("図を描いている間に動かしても、描き終わったあとの 1 回目から連動する", async () => {
+    await bootSplit();
+    const finish = await openWhileDrawing();
     await scroll("source", 800);
     diagramHeight = 500;
     finish();
@@ -1767,6 +1860,71 @@ describe("並列表示の連動 (Issue #194)", () => {
     await scroll("preview", 2320);
     expectFollowed("preview", 2320);
   });
+
+  test("動かしてから scroll が届くまでに図を描き終わっても、連動する", async () => {
+    await bootSplit();
+    const finish = await openWhileDrawing();
+    await scroll("source", 800);
+    pane("preview").scrollTop = 1920;
+    finish();
+    await h.flush(4);
+    await deliver();
+    expectFollowed("preview", 1920);
+  });
+
+  test("先頭にいたまま長さの違うファイルを開き、図の描画中に見出しへ移っても、連動する", async () => {
+    await bootSplit();
+    await scroll("source", 800);
+    await scroll("source", 0);
+    const finish = await openWhileDrawing(`${RAW}\n${RAW}`);
+    await scroll("preview", 1500);
+    expectFollowed("preview", 1500);
+    finish();
+  });
+
+  const HEIGHT_CHANGES: Record<string, () => void> = {
+    画像の読み込み: () => {
+      h.q("#preview h2").dispatchEvent(new h.window.Event("load"));
+    },
+    欄の大きさの変化: () => h.emitResize(pane("preview")),
+  };
+  for (const [what, change] of Object.entries(HEIGHT_CHANGES)) {
+    test(`${what}で高さだけが変わったあと、1 回で終わる移動（ページ内検索など）でも連動する`, async () => {
+      await bootSplit();
+      await scroll("source", 800);
+      for (const top of [2310, 2900]) {
+        diagramHeight += 300;
+        change();
+        await h.flush(1);
+        await scroll("preview", top);
+        expectFollowed("preview", top);
+      }
+    });
+
+    test(`${what}と一緒に合わせた側が動いても、動かした側は動かない`, async () => {
+      await bootSplit();
+      await scroll("source", 800);
+      diagramHeight = 500;
+      pane("preview").scrollTop += 500;
+      change();
+      await deliver();
+      expect(positions().source).toBe(800);
+    });
+  }
+
+  for (const type of ["wheel", "pointerdown", "keydown"]) {
+    test(`図で合わせた側が動いた直後に、その欄で操作（${type}）しただけなら、動かした側は動かない`, async () => {
+      await bootSplit();
+      await scroll("source", 800);
+      diagramHeight = 500;
+      pane("preview").scrollTop += 500;
+      input(type, pane("preview"));
+      await deliver();
+      expect(positions().source).toBe(800);
+      await scroll("preview", 2400);
+      expect(positions().source).toBeGreaterThan(900);
+    });
+  }
 
   test("画像で高さが変わって位置を合わせ直したあとも、1 回目から連動する", async () => {
     await bootSplit();
@@ -1793,16 +1951,4 @@ describe("並列表示の連動 (Issue #194)", () => {
     await scroll("source", 800);
     expect(positions()).toEqual({ source: 800, preview: 0 });
   });
-
-  for (const event of ["wheel", "touchstart", "pointerdown", "keydown"]) {
-    test(`合わせた側の高さが変わったあとも、利用者の操作（${event}）なら 1 回目から連動する`, async () => {
-      await bootSplit();
-      await scroll("source", 800);
-      diagramHeight = 500;
-      pane("preview").dispatchEvent(new h.window.Event(event, { bubbles: true }));
-      const { source, preview } = positions();
-      await scroll("preview", preview + 700);
-      expect(positions().source).toBeGreaterThan(source + 100);
-    });
-  }
 });
