@@ -1602,12 +1602,12 @@ describe("並列表示の連動 (Issue #194)", () => {
     await deliver(isLate);
   }
 
-  async function bootSplit() {
+  async function bootSplit(storage: Record<string, string> = {}) {
     diagramHeight = 0;
     delivered = { source: 0, preview: 0 };
     h = await boot({
       files: { "README.md": fileOf(RAW), "docs/guide.md": fileOf(lines(100).join("\n")) },
-      storage: { [VIEW_KEY]: "split" },
+      storage: { [VIEW_KEY]: "split", ...storage },
     });
     h.renderHtml = htmlOf;
     installLayout();
@@ -1720,6 +1720,78 @@ describe("並列表示の連動 (Issue #194)", () => {
     pane("preview").scrollTop += 500;
     await deliver();
     expect(positions().source).toBe(800);
+  });
+
+  for (const name of PANES) {
+    test(`${name} を動かしてから合わせた側の scroll が届くまでに操作しても、位置はずれない`, async () => {
+      await bootSplit();
+      for (const top of [401, 403, 407]) {
+        pane(name).scrollTop = top;
+        send(name);
+        pane(other(name)).dispatchEvent(new h.window.Event("wheel", { bubbles: true }));
+        await deliver();
+        expect(pane(name).scrollTop).toBe(top);
+      }
+    });
+  }
+
+  test("合わせた側の高さと位置が変わったあとは、操作の知らせが無くても 2 回目から連動する", async () => {
+    await bootSplit();
+    await scroll("source", 800);
+    diagramHeight = 500;
+    await scroll("preview", positions().preview + 500);
+    expect(positions().source).toBe(800);
+    await scroll("preview", positions().preview + 700);
+    expect(positions().source).toBeGreaterThan(900);
+  });
+
+  test("図を描いている間に動かしても、描き終わったあとの 1 回目から連動する", async () => {
+    await bootSplit();
+    let finish = () => {};
+    mermaidStub.untilRunFinishes = new Promise((resolve) => {
+      finish = () => {
+        mermaidStub.untilRunFinishes = null;
+        resolve();
+      };
+    });
+    const raw = `${RAW}\n図`;
+    const html = `${htmlOf(RAW)}<pre class="mermaid">graph TD</pre>`;
+    h.files["docs/guide.md"] = { raw, html, sha: "s2" };
+    h.click(h.q('#tree .tree-item[title="docs/guide.md"]'));
+    await h.flush(6);
+    await deliver();
+    await scroll("source", 800);
+    diagramHeight = 500;
+    finish();
+    await h.flush(4);
+    await scroll("preview", 2320);
+    expectFollowed("preview", 2320);
+  });
+
+  test("画像で高さが変わって位置を合わせ直したあとも、1 回目から連動する", async () => {
+    await bootSplit();
+    const { prototype } = h.window.HTMLImageElement;
+    Object.defineProperty(prototype, "complete", { get: () => false, configurable: true });
+    await scroll("source", 800);
+    const before = positions().preview;
+    const raw = `${RAW}\n![図](a.png)`;
+    const html = `${htmlOf(RAW)}<p><img src="/api/asset?path=a.png" alt="図"></p>`;
+    h.files["README.md"] = { raw, html, sha: "s2" };
+    h.ws.emit({ type: "changed", path: "README.md" });
+    await h.flush(6);
+    diagramHeight = 500;
+    h.emitResize(h.q("#preview > p"));
+    await deliver();
+    expect(positions()).toEqual({ source: 800, preview: before + 500 });
+    await scroll("preview", before + 800);
+    expect(pane("preview").scrollTop).toBe(before + 800);
+    expect(positions().source).toBeGreaterThan(1000);
+  });
+
+  test("連動しない設定のときは、合わせない", async () => {
+    await bootSplit({ "yomi:scrollSync:v1": "false" });
+    await scroll("source", 800);
+    expect(positions()).toEqual({ source: 800, preview: 0 });
   });
 
   for (const event of ["wheel", "touchstart", "pointerdown", "keydown"]) {
