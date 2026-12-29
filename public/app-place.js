@@ -54,6 +54,14 @@ export function createPlace(ctx) {
     return target.getBoundingClientRect().top - pane.getBoundingClientRect().top;
   }
 
+  /**
+   * @param {HTMLElement} pane
+   * @returns {number}
+   */
+  function seenHeight(pane) {
+    return Math.min(pane.clientHeight, window.innerHeight - pane.getBoundingClientRect().top);
+  }
+
   /** @returns {Mark[]} */
   function findHeadingMarks() {
     const headings = /** @type {NodeListOf<HTMLElement>} */ (
@@ -63,7 +71,8 @@ export function createPlace(ctx) {
       line: Number(el.dataset.line),
       top: topIn(el, els.preview),
     }));
-    const visible = marks.filter(({ top }) => top >= 0 && top < els.preview.clientHeight);
+    const height = seenHeight(els.preview);
+    const visible = marks.filter(({ top }) => top >= 0 && top < height);
     const above = marks.filter(({ top }) => top < 0).reverse();
     return [...visible, ...above];
   }
@@ -114,11 +123,12 @@ export function createPlace(ctx) {
       if ((lineTop(source, lines[middle] ?? 0) ?? 0) < 0) first = middle + 1;
       else end = middle;
     }
+    const height = seenHeight(els.source);
     /** @type {Mark[]} */
     const marks = [];
     for (const line of lines.slice(first)) {
       const top = lineTop(source, line);
-      if (top === null || top >= els.source.clientHeight) break;
+      if (top === null || top >= height) break;
       marks.push({ line, top });
     }
     return marks;

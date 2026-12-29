@@ -6,7 +6,7 @@
  * - sidebar overlay (ハンバーガー / backdrop / Esc / 幅が戻ったら自動で閉じる)
  * - ⋮ overflow メニュー (テーマ・表示モード・編集の複製)
  * - FAB 目次
- * - sticky topbar の自動 hide/show とエッジスワイプでの drawer 開閉
+ * - topbar の自動 hide/show とエッジスワイプでの drawer 開閉
  *
  * テーマ / 表示モード / 編集の実処理は PC 側と同じものを `ctx` 経由で呼ぶ。
  * **overflow メニューは操作の入口が増えただけ**で、挙動を二重に持たせない。
@@ -134,17 +134,16 @@ export function createMobileUi(ctx) {
 
   function wireTopbarAutohide() {
     if (!topbar) return;
-    const targets = [els.preview, els.source];
-    const lastY = new WeakMap();
+    const lastY = { preview: 0, source: 0 };
     /**
-     * @param {HTMLElement} target
+     * @param {"preview" | "source"} name
      * @returns {void}
      */
-    const onScroll = (target) => {
+    const onScroll = (name) => {
       if (!mobileQuery.matches) return;
-      const y = target.scrollTop;
-      const prev = lastY.get(target) ?? 0;
-      const dy = y - prev;
+      const isUserScroll = ctx.place.isUserScroll(name);
+      const y = els[name].scrollTop;
+      const dy = isUserScroll ? y - lastY[name] : 0;
       if (y < TOPBAR_TOP_GUARD) {
         showTopbar();
       } else if (dy > TOPBAR_HIDE_THRESHOLD) {
@@ -154,11 +153,10 @@ export function createMobileUi(ctx) {
       } else if (dy < -TOPBAR_HIDE_THRESHOLD) {
         showTopbar();
       }
-      lastY.set(target, y);
+      lastY[name] = y;
     };
-    for (const t of targets) {
-      if (t) t.addEventListener("scroll", () => onScroll(t), { passive: true });
-    }
+    els.preview.addEventListener("scroll", () => onScroll("preview"), { passive: true });
+    els.source.addEventListener("scroll", () => onScroll("source"), { passive: true });
   }
 
   function wireSidebarSwipe() {

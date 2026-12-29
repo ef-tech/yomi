@@ -112,6 +112,7 @@ export function createEditor(ctx) {
     editId++;
     state.editing = true;
     els.contentBody.classList.add("is-editing");
+    ctx.mobile.showTopbar();
     els.editor.value = state.currentRaw;
     savedText = els.editor.value;
     els.editor.hidden = false;
