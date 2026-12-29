@@ -22,7 +22,7 @@ import { createTree } from "./app-tree.js";
 import { createWebSocketClient } from "./app-websocket.js";
 import { createYomiignorePanel } from "./app-yomiignore.js";
 import { applyI18n, onLangChange, resolveLang, setLang, t } from "./i18n.js";
-import { getHashFromUrl, seedNavCounter } from "./navigation.js";
+import { getHashFromUrl, setNavIndex } from "./navigation.js";
 import { prefs } from "./prefs.js";
 
 /**
@@ -128,9 +128,7 @@ init();
 ctx.ws.connect();
 
 async function init() {
-  // リロード時に history.state.navIndex が残っていれば、それ以上の値で再開
-  // （forward 履歴に残る古い entry と衝突しないため）
-  seedNavCounter(window.history.state?.navIndex);
+  setNavIndex(window.history.state?.navIndex);
 
   try {
     // **版も受け取る (Issue #126)。** これが初期値になり、以降の `tree` 通知を

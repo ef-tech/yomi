@@ -615,3 +615,753 @@ describe("パスのコピー", () => {
     expect(h.el("status").classList.contains("is-ok")).toBe(true);
   });
 });
+
+describe("編集中の「戻る」「進む」 (Issue #204)", () => {
+  const CONFIRM = "未保存の変更があります。破棄して続行しますか?";
+  type Entry = { state: unknown; url: string };
+  let entries: Entry[];
+  let at: number;
+  let asked: { from: number; delta: number }[];
+
+  const editor = () => h.el<HTMLTextAreaElement>("editor");
+  const isEditing = () => !editor().hidden;
+  const shownPath = () => h.el("current-path").textContent;
+  const confirms = () => h.confirmMessages.length;
+  const raw = (path: string) => h.files[path]?.raw;
+
+  function type(value: string) {
+    editor().value = value;
+    editor().dispatchEvent(new h.window.Event("input", { bubbles: true }));
+  }
+
+  async function edit(value?: string) {
+    h.click(h.el("edit-btn"));
+    await h.flush();
+    if (value !== undefined) type(value);
+  }
+
+  async function finishEditing() {
+    h.confirmResult = true;
+    h.click(h.el("discard-btn"));
+    await h.flush();
+  }
+
+  async function open(...paths: string[]) {
+    for (const path of paths) {
+      h.click(h.treeItem(path));
+      await h.flush();
+    }
+    expect(asked).toEqual([]);
+  }
+
+  function moveTo(next: number) {
+    const entry = entries[next];
+    if (!entry) return;
+    at = next;
+    h.window.History.prototype.replaceState.call(h.window.history, entry.state, "", entry.url);
+    h.window.dispatchEvent(new h.window.PopStateEvent("popstate", { state: entry.state }));
+  }
+
+  const press = (delta: number) => moveTo(at + delta);
+
+  function deliverAsked({ isAbsolute = false } = {}) {
+    for (let round = 0; asked.length > 0; round++) {
+      if (round > 9) throw new Error("戻す動きが止まりません");
+      const [{ from, delta }] = asked.splice(0, 1) as [(typeof asked)[number]];
+      moveTo(isAbsolute ? from + delta : at + delta);
+    }
+  }
+
+  const waitToMove = () => Bun.sleep(130);
+
+  async function settle() {
+    if (!h.confirmResult) await waitToMove();
+    deliverAsked();
+    await h.flush(6);
+  }
+
+  function watchHistory() {
+    const { history, location } = h.window;
+    entries = [{ state: history.state, url: location.href }];
+    at = 0;
+    asked = [];
+    const pushState = history.pushState.bind(history);
+    const replaceState = history.replaceState.bind(history);
+    history.pushState = (state: unknown, unused: string, url?: string | null) => {
+      pushState(state, unused, url);
+      entries.splice(++at, entries.length, { state, url: location.href });
+    };
+    history.replaceState = (state: unknown, unused: string, url?: string | null) => {
+      replaceState(state, unused, url);
+      entries[at] = { state, url: location.href };
+    };
+    history.go = (delta = 0) => {
+      asked.push({ from: at, delta });
+    };
+  }
+
+  function followHeading(id: string) {
+    const url = `${h.window.location.href.split("#")[0]}#${id}`;
+    entries.splice(at + 1, entries.length, { state: null, url });
+    press(1);
+  }
+
+  async function bootFiles(options: BootOptions = {}) {
+    h = await bootApp({
+      url: "http://localhost:3944/?path=a.md",
+      tree: treeWithRootFiles("a.md", "b.md", "c.md", "d.md"),
+      files: filesWith("a.md", "b.md", "c.md", "d.md"),
+      ...options,
+    });
+    watchHistory();
+  }
+
+  function expectAt(path: string, navIndex: number) {
+    expect({
+      表示: shownPath(),
+      URL: new URL(h.window.location.href).searchParams.get("path"),
+      番号: h.window.history.state?.navIndex,
+    }).toEqual({ 表示: path, URL: path, 番号: navIndex });
+  }
+
+  const holdFile = (path: string) => h.holdResponses((url) => url === `/api/file?path=${path}`);
+
+  beforeEach(() => bootFiles());
+
+  test("戻ってからファイルを開いただけなら、履歴を動かさない", async () => {
+    await open("b.md", "c.md");
+    press(-1);
+    await settle();
+    await open("d.md");
+    await waitToMove();
+    expect(asked).toEqual([]);
+    expectAt("d.md", 2);
+  });
+
+  describe("読み込みを待つ間に編集を始めたとき", () => {
+    let respond: () => Promise<void>;
+
+    beforeEach(async () => {
+      await open("b.md");
+      respond = holdFile("a.md");
+      press(-1);
+      await h.flush();
+      await edit();
+    });
+
+    test("打ってあれば確認し、キャンセルすると、文字も位置も編集中のファイルのまま続けられる", async () => {
+      const original = raw("a.md");
+      type("XYZ");
+      h.confirmResult = false;
+      await respond();
+      expect(h.confirmMessages).toEqual([CONFIRM]);
+      await settle();
+
+      expect(confirms()).toBe(1);
+      expect(isEditing()).toBe(true);
+      expect(editor().value).toBe("XYZ");
+      expectAt("b.md", 1);
+
+      h.keydown(h.document, { key: "s", code: "KeyS", ctrlKey: true });
+      await h.flush();
+      expect(raw("b.md")).toBe("XYZ");
+      expect(raw("a.md")).toBe(original);
+    });
+
+    test("OK すると移り先を表示し、編集していたファイルは変えない", async () => {
+      const original = raw("b.md");
+      type("XYZ");
+      await respond();
+      await settle();
+
+      expect(h.confirmMessages).toEqual([CONFIRM]);
+      expect(isEditing()).toBe(false);
+      expectAt("a.md", 0);
+      expect(raw("b.md")).toBe(original);
+    });
+
+    test("何も打っていなければ、確認せずに移る", async () => {
+      await respond();
+      await settle();
+
+      expect(confirms()).toBe(0);
+      expect(isEditing()).toBe(false);
+      expectAt("a.md", 0);
+    });
+  });
+
+  test.each([
+    true,
+    false,
+  ])("読み込み後の確認を出している間に「進む」を押すと、答え（%p）に関係なく、最後の移り先を使う", async (answer) => {
+    await open("b.md", "c.md");
+    press(-1);
+    await settle();
+    const respond = holdFile("a.md");
+    press(-1);
+    await h.flush();
+    await edit("XYZ");
+    const { confirm } = h.window;
+    h.window.confirm = (message?: string) => {
+      h.window.confirm = confirm;
+      confirm(message);
+      press(2);
+      return answer;
+    };
+    await respond();
+    await waitToMove();
+    await settle();
+
+    expect(confirms()).toBe(2);
+    expectAt("c.md", 2);
+  });
+
+  test("待つ間に打っても、読み込みに失敗したら確認せず、文字を残してエラーを表示する", async () => {
+    await open("b.md");
+    const respond = holdFile("a.md");
+    delete h.files["a.md"];
+    press(-1);
+    await h.flush();
+    await edit("XYZ");
+    await respond();
+    await settle();
+
+    expect(confirms()).toBe(0);
+    expect(isEditing()).toBe(true);
+    expect(editor().value).toBe("XYZ");
+    expect(shownPath()).toBe("b.md");
+    expect(h.el("status").classList.contains("is-error")).toBe(true);
+  });
+
+  test("移る前に OK しても、待つ間にもう一度同じ文字を打てば、もう一度確認する", async () => {
+    await open("b.md");
+    const respond = holdFile("a.md");
+    await edit("XYZ");
+    press(-1);
+    await h.flush();
+    expect(confirms()).toBe(1);
+    await edit("XYZ");
+    h.confirmResult = false;
+    await respond();
+    await settle();
+
+    expect(h.confirmMessages).toEqual([CONFIRM, CONFIRM]);
+    expect(isEditing()).toBe(true);
+    expect(editor().value).toBe("XYZ");
+    expectAt("b.md", 1);
+  });
+
+  describe("移る前の確認をキャンセルしたとき", () => {
+    async function cancel(delta: number) {
+      h.confirmResult = false;
+      press(delta);
+      await settle();
+      expect(h.confirmMessages).toEqual([CONFIRM]);
+      expect(isEditing()).toBe(true);
+      expect(editor().value).toBe("XYZ");
+    }
+
+    async function go(delta: number) {
+      press(delta);
+      await settle();
+    }
+
+    test("1 つ戻ったファイルの編集中でも、そのファイルのままで、前後へ順に移れる", async () => {
+      await open("b.md", "c.md");
+      await go(-1);
+      await edit("XYZ");
+      await cancel(-1);
+      expectAt("b.md", 1);
+
+      await finishEditing();
+      await go(1);
+      expectAt("c.md", 2);
+      await go(-1);
+      expectAt("b.md", 1);
+      await go(-1);
+      expectAt("a.md", 0);
+    });
+
+    test("戻ってから別のファイルを開いても、そのファイルのままで、前後へ順に移れる", async () => {
+      await open("b.md", "c.md");
+      await go(-1);
+      await open("d.md");
+      await edit("XYZ");
+      await cancel(-1);
+      expectAt("d.md", 2);
+
+      await finishEditing();
+      await go(-1);
+      expectAt("b.md", 1);
+      await go(1);
+      expectAt("d.md", 2);
+    });
+
+    test("「進む」でも、編集中のファイルのまま", async () => {
+      await open("b.md", "c.md");
+      await go(-1);
+      await edit("XYZ");
+      await cancel(1);
+      expectAt("b.md", 1);
+    });
+
+    test("2 つまとめて戻っても、編集中のファイルのまま", async () => {
+      await open("b.md", "c.md");
+      await edit("XYZ");
+      await cancel(-2);
+      expectAt("c.md", 2);
+    });
+
+    test("次に「戻る」を押すと、もう一度確認して移る", async () => {
+      await open("b.md", "c.md");
+      await edit("XYZ");
+      await cancel(-1);
+      h.confirmResult = true;
+      await go(-1);
+
+      expect(confirms()).toBe(2);
+      expect(isEditing()).toBe(false);
+      expectAt("b.md", 1);
+    });
+
+    test("同じファイルの前の履歴へ戻るときも確認し、今の位置のまま", async () => {
+      await open("b.md", "c.md", "b.md");
+      await edit("XYZ");
+      await cancel(-2);
+      expectAt("b.md", 3);
+    });
+
+    test("元の位置へ戻れない履歴で、番号が同じ別の見出しへ戻るときも、確認する", async () => {
+      await open("b.md");
+      const entry = (hash: string, navIndex: number) => ({
+        state: { path: "b.md", hash, navIndex },
+        url: `/?path=b.md#${hash}`,
+      });
+      entries.push(entry("h-2", 1), entry("h-3", 0));
+      await edit("XYZ");
+      await cancel(2);
+      await waitToMove();
+      press(-1);
+      expect(confirms()).toBe(2);
+      expect(editor().value).toBe("XYZ");
+    });
+
+    test("続けて同じファイルの前の履歴へ戻っても、もう一度確認する", async () => {
+      await open("b.md", "c.md", "b.md");
+      await edit("XYZ");
+      h.confirmResult = false;
+      press(-1);
+      press(-1);
+      await settle();
+      expect(confirms()).toBe(2);
+      expect(editor().value).toBe("XYZ");
+      expectAt("b.md", 3);
+    });
+
+    test.each([
+      ["戻し始めた直後", 0],
+      ["しばらくたった後", 130],
+    ])("元の位置へ戻れない履歴でも、%sの「戻る」が無視されない", async (_name, ms) => {
+      await open("b.md");
+      entries.push(
+        { state: { path: "c.md", hash: null, navIndex: 1 }, url: "/?path=c.md" },
+        { state: { path: "c.md", hash: "h-1", navIndex: 0 }, url: "/?path=c.md#h-1" },
+      );
+      await edit("XYZ");
+      await cancel(2);
+      await Bun.sleep(ms);
+      h.confirmResult = true;
+      press(-1);
+      await waitToMove();
+      await settle();
+
+      expect(confirms()).toBe(2);
+      expect(isEditing()).toBe(false);
+      expectAt("c.md", 1);
+    });
+
+    test("前の「戻る」の読み込みに失敗していても、今のファイルのまま", async () => {
+      await open("b.md", "c.md");
+      const missing = h.files["b.md"] as FakeFile;
+      delete h.files["b.md"];
+      await go(-1);
+      expect(shownPath()).toBe("c.md");
+      await open("d.md");
+      await edit("XYZ");
+      h.files["b.md"] = missing;
+      await cancel(-1);
+      expectAt("d.md", 2);
+    });
+
+    test("読み込みに失敗したまま編集していても、表示中のファイルへ戻る", async () => {
+      await open("b.md", "c.md");
+      delete h.files["b.md"];
+      await go(-1);
+      await edit("XYZ");
+      await cancel(-1);
+      expectAt("c.md", 2);
+    });
+  });
+
+  describe("元の位置へ戻り終わる前に、もう一度押したとき", () => {
+    beforeEach(async () => {
+      await open("b.md", "c.md", "d.md");
+      press(-1);
+      await h.flush();
+      await edit("XYZ");
+      h.confirmResult = false;
+      press(-1);
+      expect(confirms()).toBe(1);
+    });
+
+    describe("戻し始める前のとき", () => {
+      test("編集中のファイルに着けば、確認も、戻すこともしない", async () => {
+        press(1);
+        await waitToMove();
+
+        expect(asked).toEqual([]);
+        expect(confirms()).toBe(1);
+        expect(editor().value).toBe("XYZ");
+        expectAt("c.md", 2);
+      });
+
+      test("OK して移ったあと、すぐに「進む」を押しても、無視されない", async () => {
+        h.confirmResult = true;
+        press(-1);
+        await h.flush(6);
+        expectAt("a.md", 0);
+        press(1);
+        await h.flush(6);
+        await waitToMove();
+
+        expect(asked).toEqual([]);
+        expect(confirms()).toBe(2);
+        expectAt("b.md", 1);
+      });
+
+      test("2 回ともキャンセルすると、編集中のファイルへ 1 回で戻る", async () => {
+        press(-1);
+        await waitToMove();
+        expect(asked).toEqual([{ from: 0, delta: 2 }]);
+        await settle();
+
+        expect(confirms()).toBe(2);
+        expect(editor().value).toBe("XYZ");
+        expectAt("c.md", 2);
+      });
+
+      test("別のファイルを開くと、そのファイルのまま", async () => {
+        h.confirmResult = true;
+        await open("d.md");
+        await waitToMove();
+        await settle();
+        expectAt("d.md", 2);
+      });
+    });
+
+    describe("戻し始めたあとのとき", () => {
+      beforeEach(async () => {
+        await waitToMove();
+        expect(asked).toEqual([{ from: 1, delta: 1 }]);
+      });
+
+      test("編集中のファイルに着けば、確認しない", async () => {
+        asked = [];
+        press(1);
+        await settle();
+
+        expect(confirms()).toBe(1);
+        expect(editor().value).toBe("XYZ");
+        expectAt("c.md", 2);
+      });
+
+      test("待ち終えたあとに着いても、確認しない", async () => {
+        await waitToMove();
+        await settle();
+
+        expect(confirms()).toBe(1);
+        expect(isEditing()).toBe(true);
+        expect(editor().value).toBe("XYZ");
+        expectAt("c.md", 2);
+      });
+
+      describe.each([
+        ["今の位置から数えて", false],
+        ["押したときの位置から数えて", true],
+      ])("戻しが遅れて、%s届くとき", (_name, isAbsolute) => {
+        test("OK して移った先の表示は巻き戻らず、位置が落ち着いてから 1 回だけ読み込む", async () => {
+          const count = h.fetchCalls.length;
+          const loaded = () => h.fetchCalls.slice(count).map(({ url }) => url);
+          h.confirmResult = true;
+          press(-1);
+          await h.flush(6);
+          expect(loaded()).toEqual([]);
+          deliverAsked({ isAbsolute });
+          await waitToMove();
+          await settle();
+
+          expect(loaded()).toEqual(["/api/file?path=a.md"]);
+          expect(confirms()).toBe(2);
+          expect(isEditing()).toBe(false);
+          expectAt("a.md", 0);
+        });
+
+        test("遅れて届いた直後に「進む」を押しても、無視されない", async () => {
+          h.confirmResult = true;
+          press(-1);
+          deliverAsked({ isAbsolute });
+          press(1);
+          await h.flush(6);
+          await waitToMove();
+          await settle();
+
+          const [path, index] = isAbsolute ? ["d.md", 3] : ["c.md", 2];
+          expectAt(String(path), Number(index));
+        });
+
+        test("位置を直す動きが届かなくても、OK して移った先を表示する", async () => {
+          h.confirmResult = true;
+          press(-1);
+          deliverAsked({ isAbsolute });
+          await waitToMove();
+          expect(asked).toHaveLength(1);
+          asked = [];
+          await waitToMove();
+          expect(shownPath()).toBe("a.md");
+        });
+
+        test("2 回ともキャンセルすると、編集中のファイルへ戻る", async () => {
+          press(-1);
+          deliverAsked({ isAbsolute });
+          await settle();
+
+          expect(confirms()).toBe(2);
+          expect(editor().value).toBe("XYZ");
+          expectAt("c.md", 2);
+        });
+      });
+
+      describe("戻しが取り消されて届かないとき", () => {
+        beforeEach(() => {
+          asked = [];
+        });
+
+        test("2 回ともキャンセルすると、編集中のファイルへ戻る", async () => {
+          press(-1);
+          await settle();
+
+          expect(confirms()).toBe(2);
+          expect(editor().value).toBe("XYZ");
+          expectAt("c.md", 2);
+        });
+
+        test.each([
+          true,
+          false,
+        ])("2 回目の答えが %p でも、待つ間に別のファイルを開けば、そのファイルのまま", async (answer) => {
+          h.confirmResult = answer;
+          press(-1);
+          h.confirmResult = true;
+          await open("d.md");
+          await waitToMove();
+          await settle();
+
+          expectAt("d.md", 1);
+        });
+
+        test("OK して移ったあとの「進む」は、無視されない", async () => {
+          h.confirmResult = true;
+          press(-1);
+          await waitToMove();
+          await settle();
+          expectAt("a.md", 0);
+          press(1);
+          await settle();
+
+          expect(confirms()).toBe(2);
+          expectAt("b.md", 1);
+        });
+      });
+    });
+  });
+
+  test("戻している間に別のファイルを開いて、すぐに「戻る」を押しても、無視されない", async () => {
+    await open("b.md", "c.md", "d.md");
+    press(-1);
+    await settle();
+    await edit("XYZ");
+    h.confirmResult = false;
+    press(1);
+    await waitToMove();
+    expect(asked).toEqual([{ from: 3, delta: -1 }]);
+    asked = [];
+    h.confirmResult = true;
+    await open("b.md");
+    expectAt("b.md", 4);
+    press(-1);
+    await h.flush(6);
+
+    expectAt("d.md", 3);
+  });
+
+  describe("確認を出している間に、もう一度押したとき", () => {
+    async function pressTwice(firstAnswer: boolean, secondAnswer: boolean) {
+      await open("b.md", "c.md");
+      await edit("XYZ");
+      const { confirm } = h.window;
+      h.window.confirm = (message?: string) => {
+        h.window.confirm = confirm;
+        confirm(message);
+        h.confirmResult = secondAnswer;
+        press(-1);
+        return firstAnswer;
+      };
+      press(-1);
+      await waitToMove();
+      await settle();
+      expect(confirms()).toBe(2);
+    }
+
+    test.each([
+      true,
+      false,
+    ])("後の確認で OK すると、先の答え（%p）に関係なく、後の移り先を表示する", async (first) => {
+      await pressTwice(first, true);
+      expect(isEditing()).toBe(false);
+      expectAt("a.md", 0);
+    });
+
+    test.each([
+      true,
+      false,
+    ])("後の確認でキャンセルすると、先の答え（%p）に関係なく、編集を続ける", async (first) => {
+      await pressTwice(first, false);
+      expect(isEditing()).toBe(true);
+      expect(editor().value).toBe("XYZ");
+      expectAt("c.md", 2);
+    });
+  });
+
+  describe("続けて「戻る」を押したとき", () => {
+    test.each([
+      ["成功", true],
+      ["失敗", false],
+    ])("先に押した分の読み込みが後から終わって%sしても、表示も確認もしない", async (_name, exists) => {
+      await open("b.md", "c.md");
+      const respond = holdFile("b.md");
+      if (!exists) delete h.files["b.md"];
+      press(-1);
+      await h.flush();
+      press(-1);
+      await h.flush(6);
+      expectAt("a.md", 0);
+      await edit("XYZ");
+      const status = h.el("status").outerHTML;
+      await respond();
+      await settle();
+
+      expect(confirms()).toBe(0);
+      expect(isEditing()).toBe(true);
+      expect(editor().value).toBe("XYZ");
+      expect(h.el("status").outerHTML).toBe(status);
+      expectAt("a.md", 0);
+    });
+  });
+
+  describe("番号の無い履歴（ページ内の見出しへの移動）があるとき", () => {
+    beforeEach(async () => {
+      await open("b.md");
+      followHeading("h-1");
+      await settle();
+      expect(h.window.history.state).toBeNull();
+    });
+
+    test("そこから戻るのをキャンセルしても、文字が残り、次の「戻る」が動く", async () => {
+      await edit("XYZ");
+      h.confirmResult = false;
+      press(-1);
+      await settle();
+      expect(confirms()).toBe(1);
+      expect(editor().value).toBe("XYZ");
+
+      h.confirmResult = true;
+      press(-1);
+      await settle();
+      expect(confirms()).toBe(2);
+      expectAt("a.md", 0);
+    });
+
+    test("途中にはさんで戻るのをキャンセルしても、文字が残り、次の「戻る」が動く", async () => {
+      await open("c.md");
+      await edit("XYZ");
+      h.confirmResult = false;
+      press(-3);
+      await settle();
+      expect(confirms()).toBe(1);
+      expect(shownPath()).toBe("c.md");
+      expect(editor().value).toBe("XYZ");
+
+      h.confirmResult = true;
+      press(-1);
+      await settle();
+      expect(confirms()).toBe(2);
+      expectAt("b.md", 1);
+    });
+
+    test("番号の無い履歴が続くとき、キャンセルしてすぐの「戻る」も無視されない", async () => {
+      followHeading("h-2");
+      await settle();
+      await open("c.md");
+      await edit("XYZ");
+      h.confirmResult = false;
+      press(-1);
+      press(-1);
+      await settle();
+
+      expect(confirms()).toBe(2);
+      expect(editor().value).toBe("XYZ");
+    });
+
+    test("同じファイルの別の見出しへ戻るときも、確認する", async () => {
+      followHeading("h-2");
+      await settle();
+      await edit("XYZ");
+      h.confirmResult = false;
+      press(-1);
+      await settle();
+      expect(confirms()).toBe(1);
+      expect(editor().value).toBe("XYZ");
+    });
+
+    test("元の位置へ戻れない履歴でも、番号の無い履歴への「戻る」が無視されない", async () => {
+      await open("c.md");
+      const url = "/?path=d.md";
+      entries.push({ state: null, url }, { state: { path: "d.md", hash: null, navIndex: 0 }, url });
+      await edit("XYZ");
+      h.confirmResult = false;
+      press(2);
+      await waitToMove();
+      expect(asked).toEqual([{ from: 5, delta: 2 }]);
+      asked = [];
+      await waitToMove();
+      press(-1);
+      expect(confirms()).toBe(2);
+      expect(editor().value).toBe("XYZ");
+    });
+
+    test("番号の無い履歴へ戻るのをキャンセルしても、文字が残り、次の「戻る」が動く", async () => {
+      await open("c.md");
+      await edit("XYZ");
+      h.confirmResult = false;
+      press(-1);
+      await settle();
+      expect(confirms()).toBe(1);
+      expect(editor().value).toBe("XYZ");
+
+      h.confirmResult = true;
+      press(-1);
+      await settle();
+      expectAt("b.md", 1);
+    });
+  });
+});
