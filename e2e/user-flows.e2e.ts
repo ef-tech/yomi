@@ -129,31 +129,134 @@ test("編集して保存でき、未保存のまま離れようとすると確�
   await expect(page.locator("#preview")).toContainText("E2E で追記した行。");
 });
 
-test("未保存のまま戻ろうとしても確認が出て、履歴が巻き戻らない", async ({ page }) => {
-  // **フロー 1 と 2 の交点。** `popstate` 中に confirm をキャンセルすると
-  // `history.go(delta)` で戻す、という経路は**実 history でしか確かめられない**
+test.describe("編集中の「戻る」「進む」 (Issue #204)", () => {
+  // `history.go` と `popstate` が届く順番は**実 history でしか確かめられない**
   // （特性テストは合成 `PopStateEvent` を dispatch するだけで `history.go` は走らない）。
-  await openFile(page, "README.md");
-  await openFile(page, "docs/links.md");
-  await snapshot(page, "docs/links.md");
+  const UNSAVED = "\n\n戻る前の編集。\n";
 
-  await page.locator("#edit-btn").click();
-  const editor = page.locator("#editor");
-  await editor.fill(`${await editor.inputValue()}\n\n戻る前の編集。\n`);
-  await expect(page.locator("#dirty-indicator")).toBeVisible();
+  function answerDialogs(page: Page, answers: boolean[] = []) {
+    const dialogs: string[] = [];
+    page.on("dialog", (d) => {
+      const answer = answers[dialogs.length] ?? false;
+      dialogs.push(d.message());
+      void (answer ? d.accept() : d.dismiss());
+    });
+    return dialogs;
+  }
 
-  const dialogs: string[] = [];
-  page.once("dialog", (d) => {
-    dialogs.push(d.message());
-    void d.dismiss();
+  async function editUnsaved(page: Page, path: string) {
+    await snapshot(page, path);
+    await page.locator("#edit-btn").click();
+    const editor = page.locator("#editor");
+    await editor.fill(`${await editor.inputValue()}${UNSAVED}`);
+    await expect(page.locator("#dirty-indicator")).toBeVisible();
+  }
+
+  const navIndex = (page: Page) => page.evaluate(() => history.state?.navIndex);
+
+  async function expectShown(page: Page, path: string, index: number) {
+    await expect(page.locator("#current-path")).toHaveText(path);
+    await expect.poll(() => new URL(page.url()).searchParams.get("path")).toBe(path);
+    await expect.poll(() => navIndex(page)).toBe(index);
+  }
+
+  async function expectStillEditing(page: Page, path: string, index: number) {
+    await expectShown(page, path, index);
+    await expect(page.locator("#content-body")).toHaveClass(/is-editing/);
+    await expect(page.locator("#editor")).toHaveValue(/戻る前の編集。/);
+  }
+
+  const goBack = (page: Page, times = 1) =>
+    page.evaluate((count) => {
+      for (let i = 0; i < count; i++) history.back();
+    }, times);
+
+  async function leaveEditing(page: Page) {
+    await page.locator("#discard-btn").click();
+    await expect(page.locator("#content-body")).not.toHaveClass(/is-editing/);
+  }
+
+  test("戻るのをキャンセルすると、確認は 1 回だけで、編集を続けられる", async ({ page }) => {
+    await openFile(page, "docs/guide.md");
+    await openFile(page, "docs/links.md");
+    await editUnsaved(page, "docs/links.md");
+    const dialogs = answerDialogs(page, [false, true]);
+
+    await goBack(page);
+    await expect.poll(() => dialogs.length).toBe(1);
+    await expectStillEditing(page, "docs/links.md", 2);
+
+    await goBack(page);
+    await expectShown(page, "docs/guide.md", 1);
+    expect(dialogs).toHaveLength(2);
   });
-  await page.goBack();
 
-  await expect.poll(() => dialogs.length).toBe(1);
-  // 巻き戻っていない。編集内容も生きている
-  await expect(page.locator("#current-path")).toHaveText("docs/links.md");
-  await expect(page.locator("#content-body")).toHaveClass(/is-editing/);
-  await expect(editor).toHaveValue(/戻る前の編集。/);
+  for (const isReloaded of [false, true]) {
+    const how = isReloaded ? "1 つ戻って再読み込みした" : "1 つ戻った";
+    test(`${how}ファイルでも、キャンセルした後の前後へ順に移れる`, async ({ page }) => {
+      await openFile(page, "docs/guide.md");
+      await openFile(page, "docs/links.md");
+      await goBack(page);
+      await expectShown(page, "docs/guide.md", 1);
+      if (isReloaded) await page.reload();
+      await expectShown(page, "docs/guide.md", 1);
+      await editUnsaved(page, "docs/guide.md");
+      const dialogs = answerDialogs(page, [false, true]);
+
+      await goBack(page);
+      await expect.poll(() => dialogs.length).toBe(1);
+      await expectStillEditing(page, "docs/guide.md", 1);
+
+      await leaveEditing(page);
+      await page.goForward();
+      await expectShown(page, "docs/links.md", 2);
+      await page.goBack();
+      await expectShown(page, "docs/guide.md", 1);
+      await page.goBack();
+      await expectShown(page, "README.md", 0);
+    });
+  }
+
+  for (const isAccepted of [false, true]) {
+    const outcome = isAccepted ? "OK すると移る" : "キャンセルすると文字が残る";
+    test(`戻る先の読み込みを待つ間に打つと確認が出て、${outcome}`, async ({ page }) => {
+      await openFile(page, "docs/links.md");
+      let respond = () => {};
+      const held = new Promise<void>((resolve) => {
+        respond = resolve;
+      });
+      const requested = page.waitForRequest("**/api/file?path=README.md");
+      await page.route("**/api/file?path=README.md", async (route) => {
+        await held;
+        await route.continue();
+      });
+      await goBack(page);
+      await requested;
+      await editUnsaved(page, "docs/links.md");
+      const dialogs = answerDialogs(page, [isAccepted]);
+      expect(dialogs).toHaveLength(0);
+      respond();
+
+      await expect.poll(() => dialogs.length).toBe(1);
+      if (isAccepted) await expectShown(page, "README.md", 0);
+      else await expectStillEditing(page, "docs/links.md", 1);
+      expect(await readFile(page, "docs/links.md")).not.toContain("戻る前の編集。");
+      expect(dialogs).toHaveLength(1);
+    });
+
+    test(`続けて 2 回戻っても、2 回目の確認で${outcome}`, async ({ page }) => {
+      await openFile(page, "docs/guide.md");
+      await openFile(page, "docs/links.md");
+      await editUnsaved(page, "docs/links.md");
+      const dialogs = answerDialogs(page, [false, isAccepted]);
+
+      await goBack(page, 2);
+      await expect.poll(() => dialogs.length).toBe(2);
+      if (isAccepted) await expectShown(page, "README.md", 0);
+      else await expectStillEditing(page, "docs/links.md", 2);
+      expect(dialogs).toHaveLength(2);
+    });
+  }
 });
 
 test("他所で更新されたファイルを保存しようとすると競合が出る", async ({ page }) => {
