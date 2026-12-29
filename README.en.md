@@ -43,7 +43,7 @@ Remove yomi first, then install it again. If you run it in the background, stop 
 ```bash
 bun remove -g yomi
 bun install -g github:ef-tech/yomi            # latest main
-bun install -g github:ef-tech/yomi#v0.25.0    # a specific version (tag, branch, or commit)
+bun install -g github:ef-tech/yomi#v0.26.0    # a specific version (tag, branch, or commit)
 ```
 
 **With Bun older than 1.4.0, installing a different version over the current one fails** (confirmed with 1.3.12; it works with 1.4.0 and 1.4.5). If you see `error: Package "yomi@github:ef-tech/yomi#…" has a dependency loop` (`DependencyLoop`), run `bun remove -g yomi` and install again. Removing yomi does not delete the `.yomiignore` files in your directories or the display settings stored in your browser.
