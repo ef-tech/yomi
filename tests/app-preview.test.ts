@@ -1904,6 +1904,18 @@ describe("並列表示の連動 (Issue #194)", () => {
       }
     });
 
+    test(`${what}と一緒に動かした側の位置が補正されても、合わせた側は動かない`, async () => {
+      await bootSplit();
+      await scroll("preview", 1920);
+      const { source } = positions();
+      diagramHeight = 500;
+      pane("preview").scrollTop += 500;
+      change();
+      send("preview");
+      await deliver();
+      expect(Math.abs(positions().source - source)).toBeLessThan(2);
+    });
+
     test(`${what}と一緒に合わせた側が動いても、動かした側は動かない`, async () => {
       await bootSplit();
       await scroll("source", 800);
