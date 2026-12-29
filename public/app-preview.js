@@ -34,6 +34,8 @@ import mermaid from "./vendor/mermaid.js";
 
 const DRAWING_WAIT_MS = 2000;
 
+/** @typedef {"source" | "preview"} PaneName */
+
 /** @param {import("./app-context.js").Ctx} ctx */
 export function createPreview(ctx) {
   const { els, state } = ctx;
@@ -43,7 +45,8 @@ export function createPreview(ctx) {
   // pair: { sourceY: number, previewY: number } の配列 (sourceY 昇順)
   /** @type {{ sourceY: number, previewY: number }[]} */
   let scrollSyncPairs = [];
-  let scrollSyncing = false;
+  /** @type {{ name: PaneName, top: number, height: number } | null} */
+  let follower = null;
   /** @type {HTMLInputElement[]} */
   let shownTaskBoxes = [];
   /** @type {Promise<unknown>} */
@@ -313,41 +316,68 @@ export function createPreview(ctx) {
     }
     pairs.sort((a, b) => a.sourceY - b.sourceY);
     scrollSyncPairs = pairs;
+    if (follower) follow(follower.name);
   }
 
   function isScrollSyncActive() {
     return state.viewMode === "split" && !state.editing && state.scrollSyncEnabled;
   }
 
-  function onSourceScroll() {
-    if (!ctx.place.isUserScroll("source")) return;
-    if (scrollSyncing || !isScrollSyncActive()) return;
-    if (scrollSyncPairs.length === 0) return;
-    scrollSyncing = true;
-    const pairs = scrollSyncPairs.map((p) => ({ from: p.sourceY, to: p.previewY }));
-    els.preview.scrollTop = mapScrollTop(els.source.scrollTop, pairs);
-    requestAnimationFrame(() => {
-      scrollSyncing = false;
-    });
+  /**
+   * @param {PaneName} name
+   * @returns {void}
+   */
+  function follow(name) {
+    const { scrollTop, scrollHeight } = els[name];
+    follower = { name, top: scrollTop, height: scrollHeight };
   }
 
-  function onPreviewScroll() {
-    if (!ctx.place.isUserScroll("preview")) return;
-    if (scrollSyncing || !isScrollSyncActive()) return;
-    if (scrollSyncPairs.length === 0) return;
-    scrollSyncing = true;
+  /**
+   * @param {PaneName} name
+   * @returns {boolean}
+   */
+  function isFollowing(name) {
+    if (follower?.name !== name) return false;
+    const { scrollTop, scrollHeight } = els[name];
+    if (Math.abs(scrollTop - follower.top) <= 1) return true;
+    if (scrollHeight === follower.height) return false;
+    follow(name);
+    return true;
+  }
+
+  /**
+   * @param {PaneName} name
+   * @returns {void}
+   */
+  function onScroll(name) {
+    if (!ctx.place.isUserScroll(name) || !isScrollSyncActive()) {
+      follower = null;
+      return;
+    }
+    if (scrollSyncPairs.length === 0 || isFollowing(name)) return;
+    const isSource = name === "source";
+    const other = isSource ? "preview" : "source";
     const pairs = scrollSyncPairs
-      .map((p) => ({ from: p.previewY, to: p.sourceY }))
+      .map(({ sourceY, previewY }) =>
+        isSource ? { from: sourceY, to: previewY } : { from: previewY, to: sourceY },
+      )
       .sort((a, b) => a.from - b.from);
-    els.source.scrollTop = mapScrollTop(els.preview.scrollTop, pairs);
-    requestAnimationFrame(() => {
-      scrollSyncing = false;
-    });
+    els[other].scrollTop = mapScrollTop(els[name].scrollTop, pairs);
+    follow(other);
+  }
+
+  /** @returns {void} */
+  function onUserInput() {
+    if (!follower || !isScrollSyncActive()) return;
+    follower.height = els[follower.name].scrollHeight;
   }
 
   function wireScrollSync() {
-    els.source.addEventListener("scroll", onSourceScroll, { passive: true });
-    els.preview.addEventListener("scroll", onPreviewScroll, { passive: true });
+    els.source.addEventListener("scroll", () => onScroll("source"), { passive: true });
+    els.preview.addEventListener("scroll", () => onScroll("preview"), { passive: true });
+    for (const type of ["wheel", "touchstart", "pointerdown", "keydown"]) {
+      window.addEventListener(type, onUserInput, { passive: true });
+    }
   }
 
   /* ===== 表示モード切替 ===== */
