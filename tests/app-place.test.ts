@@ -311,6 +311,30 @@ describe("外で保存されて描き直したとき (Issue #189)", () => {
     expect(preview().scrollTop).toBe(720);
   });
 
+  describe("表示欄の下端が画面の外にあるとき (Issue #192)", () => {
+    const hideBottom = () =>
+      Object.defineProperty(h.window, "innerHeight", { value: PANE_HEIGHT - 56 });
+
+    test("画面のすぐ下にある見出しの前に行を足しても動かない", async () => {
+      await boot(doc(...SECTIONS));
+      hideBottom();
+      scrollTo(preview(), 330);
+      expect(topOf("二")).toEqual([PANE_HEIGHT - 30]);
+      const [first = [], ...rest] = SECTIONS;
+      await saveOutside(doc(first, "足した", ...rest));
+      expect(preview().scrollTop).toBe(330);
+    });
+
+    test("MD 表示でも、画面のすぐ下にある行の前に行を足しても動かない", async () => {
+      const blanks = Array.from({ length: 14 }, () => "");
+      await boot(doc(section("一"), blanks, section("二", 20)), { storage: { [VIEW_KEY]: "md" } });
+      hideBottom();
+      scrollTo(source(), 130);
+      await saveOutside(doc(section("一"), blanks, "足した", section("二", 20)));
+      expect(source().scrollTop).toBe(130);
+    });
+  });
+
   test("保存のたびに端数が出ても、ずれが積み重ならない", async () => {
     await boot(doc(...SECTIONS));
     scrollTo(preview(), 1130);
