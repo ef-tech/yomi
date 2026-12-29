@@ -70,6 +70,21 @@ async function scrollTo(page: Page, pane: Pane, top: number) {
   );
 }
 
+const HEADING = "#preview h2:text-is('節 2')";
+const READING = `${HEADING} + p`;
+const NEXT_HEADING = "#preview h2:text-is('節 3')";
+
+const topOf = async (page: Page, selector: string) =>
+  (await page.locator(selector).boundingBox())?.y ?? Number.NaN;
+
+async function rewrite(page: Page, from: string | RegExp, to: string) {
+  const body = LONG_BODY.replace(from, to);
+  writeFileOutside(LONG, body);
+  await expect.poll(() => page.locator("#source").evaluate((el) => el.textContent)).toBe(body);
+  const y = await page.locator("#preview").evaluate((el) => el.scrollTop);
+  await scrollTo(page, "#preview", y);
+}
+
 const hideBar = async (page: Page, pane: Pane) => {
   await scrollTo(page, pane, 100);
   await scrollTo(page, pane, 300);
@@ -80,6 +95,9 @@ async function expectBarInPlace(page: Page) {
   await expect.poll(async () => (await screen(page)).barTop).toBe(0);
   const { barHeight, pathTop } = await screen(page);
   expect(pathTop).toBeCloseTo(barHeight, 0);
+  const button = await page.locator("#menu-btn").boundingBox();
+  expect(button?.y).toBeGreaterThanOrEqual(0);
+  expect((button?.y ?? 0) + (button?.height ?? 0)).toBeLessThanOrEqual(barHeight);
   await page.locator("#menu-btn").click();
   await expect(page.locator("#sidebar")).toHaveClass(/is-open/);
   await page.keyboard.press("Escape");
@@ -201,11 +219,7 @@ test("見出しへ移動すると、バーが隠れていても出ていても�
   page,
 }) => {
   await open(page, LONG, { hash: "節-2" });
-  const heading = page.locator("#preview h2", { hasText: "節 2" });
-  const gap = async () => {
-    const { pathBottom } = await screen(page);
-    return ((await heading.boundingBox())?.y ?? Number.NaN) - pathBottom;
-  };
+  const gap = async () => (await topOf(page, HEADING)) - (await screen(page)).pathBottom;
   await expect.poll(async () => (await screen(page)).barHidden).toBe(true);
   await expect.poll(gap).toBeGreaterThanOrEqual(-1);
 
@@ -228,6 +242,21 @@ test("バーが隠れたまま編集を始めるとバーが出て、入力欄�
   const { paneTop, paneBottom, pathBottom, innerHeight } = await screen(page, "#editor");
   expect(paneTop).toBeCloseTo(pathBottom, 0);
   expect(paneBottom).toBeCloseTo(innerHeight, 0);
+});
+
+test("並列表示で編集しているとき、プレビューの下に余分な余白が無い", async ({ page }) => {
+  await open(page, LONG, { viewMode: "split" });
+  await page.locator("#overflow-btn").click();
+  await page.locator("#overflow-edit").click();
+  await expect(page.locator("#editor")).toBeVisible();
+  const { scrollable } = await screen(page);
+  await scrollTo(page, "#preview", scrollable);
+  await scrollTo(page, "#preview", scrollable - 10);
+  for (const rest of [6, 2, 0]) await scrollTo(page, "#preview", scrollable - rest);
+  const { textBottom, innerHeight, barTop } = await screen(page);
+  expect(barTop).toBe(0);
+  expect(textBottom).toBeLessThanOrEqual(innerHeight);
+  expect(textBottom).toBeGreaterThan(innerHeight - 40);
 });
 
 test("MD 表示のまま、種類の違うファイルへ移っても戻っても、バーが出る", async ({ page }) => {
@@ -271,20 +300,45 @@ for (const { bar, last } of [
     await scrollTo(page, "#preview", last);
     const before = await screen(page);
     expect(before.barHidden).toBe(bar === "隠れている");
-    const heading = page.locator("#preview h2", { hasText: "節 2" });
-    const headingTop = async () => (await heading.boundingBox())?.y ?? Number.NaN;
-    const top = await headingTop();
+    const top = await topOf(page, HEADING);
 
     for (const added of ["上に足した記録。\n\n".repeat(20), ""]) {
-      writeFileOutside(LONG, LONG_BODY.replace("## 節 1", `${added}## 節 1`));
-      await expect(page.locator("#preview p", { hasText: "上に足した記録" })).toHaveCount(
-        added ? 20 : 0,
-      );
-      await expect.poll(async () => Math.abs((await headingTop()) - top)).toBeLessThanOrEqual(1);
+      await rewrite(page, "## 節 1", `${added}## 節 1`);
+      expect(Math.abs((await topOf(page, HEADING)) - top)).toBeLessThanOrEqual(1);
       expect((await screen(page)).barTop).toBe(before.barTop);
+
+      const y = await page.locator("#preview").evaluate((el) => el.scrollTop);
+      const further = bar === "隠れている" ? 20 : -20;
+      expect(await scrollTo(page, "#preview", y + further)).toBe(0);
+      expect(await scrollTo(page, "#preview", y + further * 2)).toBe(0);
+      await scrollTo(page, "#preview", y - further);
+      await scrollTo(page, "#preview", y);
     }
   });
 }
+
+test("画面のすぐ下にある見出しの前に文が足されても、読んでいる場所は動かない", async ({ page }) => {
+  await open(page, LONG);
+  const { innerHeight } = await screen(page);
+  const y = (await topOf(page, NEXT_HEADING)) - innerHeight - 18;
+  await scrollTo(page, "#preview", y + 50);
+  await scrollTo(page, "#preview", y);
+  expect((await screen(page)).barTop).toBe(0);
+  expect(await topOf(page, NEXT_HEADING)).toBeCloseTo(innerHeight + 18, 0);
+
+  const reading = await topOf(page, READING);
+  await rewrite(page, "## 節 3", `${"下に足した記録。\n\n".repeat(20)}## 節 3`);
+  expect(await topOf(page, READING)).toBeCloseTo(reading, 0);
+});
+
+test("見ている場所より上が消えて先頭の近くに来たら、隠れていたバーを出す", async ({ page }) => {
+  await open(page, LONG);
+  const removed = (await topOf(page, HEADING)) - (await topOf(page, "#preview h2 >> nth=0"));
+  await scrollTo(page, "#preview", removed + 10);
+  expect((await screen(page)).barHidden).toBe(true);
+  await rewrite(page, /## 節 1[\s\S]*(?=## 節 2)/, "");
+  await expectBarInPlace(page);
+});
 
 test("画面の下端より下にあるリンクをキーボードで選ぶと、見えるところまで動く", async ({ page }) => {
   await open(page, LONG);

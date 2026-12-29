@@ -1,7 +1,7 @@
 /**
  * 特性テスト: モバイル UI 責務 (Issue #77)
  *
- * sidebar overlay・⋮ overflow メニュー・sticky topbar の自動 hide・端スワイプという、
+ * sidebar overlay・⋮ overflow メニュー・topbar の自動 hide・端スワイプという、
  * スマホ幅 (max-width: 767px) でだけ働く振る舞いを固定する。
  */
 
@@ -196,7 +196,7 @@ describe("⋮ overflow メニュー", () => {
   });
 });
 
-describe("sticky topbar の自動 hide", () => {
+describe("topbar の自動 hide", () => {
   test("スマホ幅で下スクロールすると隠れ、上スクロールで戻る", async () => {
     h = await bootApp({ mobile: true });
     const topbar = h.q(".topbar");
