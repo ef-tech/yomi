@@ -1503,3 +1503,476 @@ describe("クリックした行だけを書き換える (Issue #190)", () => {
     expect(h.files["README.md"]?.raw).toBe('> - [ ] q\n\n<input type="checkbox">\n\n- [x] a\n');
   });
 });
+
+describe("並列表示の連動 (Issue #194)", () => {
+  type Pane = "source" | "preview";
+  const PANES: Pane[] = ["source", "preview"];
+  const LINE_HEIGHT: Record<Pane, number> = { source: 20, preview: 33 };
+  const PANE_HEIGHT = 300;
+  const DIAGRAM_LINE = 20;
+
+  const lines = (count: number) =>
+    Array.from({ length: count }, (_, i) => (i % 7 === 0 ? `## 節 ${i / 7 + 1}` : `本文 ${i}`));
+  const htmlOf = (raw: string) =>
+    raw
+      .split("\n")
+      .map((line, i) =>
+        line.startsWith("## ")
+          ? `<h2 id="h-${i}" data-line="${i + 1}">${line.slice(3)}</h2>`
+          : `<p>${line}</p>`,
+      )
+      .join("");
+  const fileOf = (raw: string, sha = "s1"): FakeFile => ({ raw, html: htmlOf(raw), sha });
+  const TAIL = Array.from({ length: 30 }, (_, i) => `末尾 ${i}`);
+  const LAST_HEADING = 99;
+  const RAW = [...lines(100), ...TAIL].join("\n");
+
+  let diagramHeight = 0;
+  let delivered: Record<Pane, number>;
+
+  const pane = (name: Pane) => h.el(name);
+  const other = (name: Pane): Pane => (name === "source" ? "preview" : "source");
+  const positions = () => ({
+    source: pane("source").scrollTop,
+    preview: pane("preview").scrollTop,
+  });
+  const isShown = (name: Pane) => {
+    const { mode } = h.el("content-body").dataset;
+    if (name === "source" && h.el("content-body").classList.contains("is-editing")) return false;
+    return mode === "split" || mode === (name === "source" ? "md" : "preview");
+  };
+  const lineTop = (name: Pane, line: number) =>
+    (line - 1) * LINE_HEIGHT[name] +
+    (name === "preview" && line > DIAGRAM_LINE ? diagramHeight : 0);
+
+  function installLayout() {
+    const scrolled: Record<Pane, number> = { source: 0, preview: 0 };
+    const lineCount = () => (pane("source").textContent ?? "").split("\n").length;
+    const heightOf = (name: Pane) => (isShown(name) ? lineTop(name, lineCount() + 1) : 0);
+    const maxTop = (name: Pane) => Math.max(0, heightOf(name) - PANE_HEIGHT);
+    const topOf = (name: Pane) => {
+      if (!isShown(name)) scrolled[name] = 0;
+      return Math.min(scrolled[name], maxTop(name));
+    };
+    for (const name of PANES) {
+      Object.defineProperties(pane(name), {
+        clientHeight: { get: () => (isShown(name) ? PANE_HEIGHT : 0), configurable: true },
+        scrollHeight: { get: () => heightOf(name), configurable: true },
+        scrollTop: {
+          get: () => topOf(name),
+          set: (value: number) => {
+            scrolled[name] = Math.trunc(Math.min(Math.max(0, value), maxTop(name)));
+          },
+          configurable: true,
+        },
+      });
+    }
+    const headingTop = (el: HTMLElement) => lineTop("preview", Number(el.dataset.line));
+    Object.defineProperty(h.window.HTMLElement.prototype, "offsetTop", {
+      get(this: HTMLElement) {
+        return this.dataset.line ? headingTop(this) : 0;
+      },
+      configurable: true,
+    });
+    h.window.Element.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      return { top: this.dataset.line ? headingTop(this) - topOf("preview") : 0 } as DOMRect;
+    };
+    h.window.Range.prototype.getBoundingClientRect = function (this: Range) {
+      const before = (pane("source").textContent ?? "").slice(0, this.startOffset);
+      return { top: lineTop("source", before.split("\n").length) - topOf("source") } as DOMRect;
+    };
+  }
+
+  function send(name: Pane) {
+    delivered[name] = pane(name).scrollTop;
+    pane(name).dispatchEvent(new h.window.Event("scroll"));
+  }
+
+  async function deliver(isLate = true) {
+    for (let round = 0; round < 20; round++) {
+      const moved = PANES.filter((name) => pane(name).scrollTop !== delivered[name]);
+      if (moved.length === 0) return h.flush(1);
+      if (isLate) await h.flush(1);
+      for (const name of moved) send(name);
+    }
+    throw new Error(`動きが止まりません: ${JSON.stringify(positions())}`);
+  }
+
+  async function scroll(name: Pane, top: number, isLate = true) {
+    pane(name).scrollTop = top;
+    send(name);
+    await deliver(isLate);
+  }
+
+  async function bootSplit(storage: Record<string, string> = {}) {
+    diagramHeight = 0;
+    delivered = { source: 0, preview: 0 };
+    h = await boot({
+      files: { "README.md": fileOf(RAW), "docs/guide.md": fileOf(RAW) },
+      storage: { [VIEW_KEY]: "split", ...storage },
+    });
+    h.renderHtml = htmlOf;
+    installLayout();
+    h.click(viewBtn(h, "preview"));
+    h.click(viewBtn(h, "split"));
+    await h.flush(4);
+  }
+
+  function expectFollowed(name: Pane, top: number) {
+    const target = other(name);
+    const line = (top - (name === "preview" && top > 700 ? diagramHeight : 0)) / LINE_HEIGHT[name];
+    const offset = target === "preview" && line + 1 > DIAGRAM_LINE ? diagramHeight : 0;
+    expect(pane(name).scrollTop).toBe(top);
+    expect(Math.abs(pane(target).scrollTop - (line * LINE_HEIGHT[target] + offset))).toBeLessThan(
+      2,
+    );
+  }
+
+  for (const isLate of [false, true]) {
+    const when = isLate ? "次の描画のあとに届いても" : "すぐに届いても";
+    for (const name of PANES) {
+      test(`${name} を動かすと反対側が付いてきて、その scroll が${when}止まる`, async () => {
+        await bootSplit();
+        for (const top of [401, 403, 1207, 555]) {
+          await scroll(name, top, isLate);
+          expectFollowed(name, top);
+        }
+      });
+
+      test(`${name} を上端・下端・最後の見出しより下へ動かしても、${when}止まる`, async () => {
+        await bootSplit();
+        const bottom = pane(name).scrollHeight - PANE_HEIGHT;
+        const last = lineTop(name, LAST_HEADING);
+        expect(bottom).toBeGreaterThan(last + 40);
+        for (const top of [bottom, 0, last - 1, last + 30, bottom - 5, bottom]) {
+          await scroll(name, top, isLate);
+          expect(pane(name).scrollTop).toBe(top);
+          const target = other(name);
+          const line = Math.min(top, last) / LINE_HEIGHT[name];
+          expect(Math.abs(pane(target).scrollTop - line * LINE_HEIGHT[target])).toBeLessThan(2);
+        }
+      });
+    }
+  }
+
+  test("合わせた側をすぐに動かしても、連動する", async () => {
+    await bootSplit();
+    pane("source").scrollTop = 400;
+    send("source");
+    pane("preview").scrollTop = 1500;
+    send("preview");
+    await deliver();
+    expectFollowed("preview", 1500);
+  });
+
+  test("合わせた側を 1px ずつ動かしても、1 回目から連動する", async () => {
+    await bootSplit();
+    await scroll("source", 400);
+    const { preview } = positions();
+    for (let moved = 1; moved <= 30; moved++) {
+      await scroll("preview", preview + moved);
+      expectFollowed("preview", preview + moved);
+    }
+  });
+
+  for (const name of PANES) {
+    const redraws: Record<string, () => Promise<void>> = {
+      ファイルを切り替えた: async () => {
+        h.click(h.q('#tree .tree-item[title="docs/guide.md"]'));
+        await h.flush(6);
+      },
+      外で保存された: async () => {
+        h.files["README.md"] = fileOf(`足した\n\n${RAW}`, "s2");
+        h.ws.emit({ type: "changed", path: "README.md" });
+        await h.flush(6);
+      },
+      テーマを切り替えた: async () => {
+        h.click(themeBtn(h, "dark"));
+        await h.flush(6);
+      },
+      表示を切り替えた: async () => {
+        h.click(viewBtn(h, name === "source" ? "preview" : "md"));
+        await h.flush(4);
+        h.click(viewBtn(h, "split"));
+        await h.flush(4);
+      },
+      編集を始めて終えた: async () => {
+        h.click(h.el("edit-btn"));
+        await h.flush(4);
+        h.click(h.el("edit-btn"));
+        await h.flush(6);
+      },
+    };
+    for (const [what, redraw] of Object.entries(redraws)) {
+      test(`${what}あとも、合わせた側だった ${name} の最初のスクロールから連動する`, async () => {
+        await bootSplit();
+        await scroll(other(name), 800);
+        const before = pane(name).scrollTop;
+        await redraw();
+        await deliver();
+        h.el(name).dispatchEvent(new h.window.Event("wheel"));
+        const top = pane(name).scrollTop === before ? before + 300 : before;
+        await scroll(name, top);
+        expect(pane(name).scrollTop).toBe(top);
+        const line = top / LINE_HEIGHT[name];
+        const expected = line * LINE_HEIGHT[other(name)];
+        expect(Math.abs(pane(other(name)).scrollTop - expected)).toBeLessThan(2);
+      });
+    }
+  }
+
+  test("合わせてから scroll が届くまでに、図で高さと位置が変わっても、動かした側は動かない", async () => {
+    await bootSplit();
+    pane("source").scrollTop = 800;
+    send("source");
+    diagramHeight = 500;
+    pane("preview").scrollTop += 500;
+    await deliver();
+    expect(positions().source).toBe(800);
+  });
+
+  test("最後の見出しより下では、合わせた側を 1px 戻しただけでも連動する", async () => {
+    await bootSplit();
+    const last = lineTop("preview", LAST_HEADING);
+    await scroll("source", pane("source").scrollHeight - PANE_HEIGHT);
+    expect(positions().preview).toBe(last);
+    await scroll("preview", last - 1);
+    expectFollowed("preview", last - 1);
+  });
+
+  const input = (type: string, target: EventTarget) =>
+    target.dispatchEvent(new h.window.Event(type, { bubbles: true }));
+
+  for (const name of PANES) {
+    test(`${name} を動かしてから合わせた側の scroll が届くまでに操作しても、位置はずれない`, async () => {
+      await bootSplit();
+      for (const top of [401, 403, 407]) {
+        pane(name).scrollTop = top;
+        send(name);
+        input("wheel", pane(other(name)));
+        await deliver();
+        expect(pane(name).scrollTop).toBe(top);
+      }
+    });
+  }
+
+  for (const type of ["wheel", "pointerdown", "keydown"]) {
+    test(`図で合わせた側が動いたとき、動かした側を続けて操作（${type}）しても、引き戻さない`, async () => {
+      await bootSplit();
+      await scroll("source", 800);
+      diagramHeight = 500;
+      pane("preview").scrollTop += 500;
+      input(type, pane("source"));
+      await deliver();
+      expect(positions().source).toBe(800);
+    });
+  }
+
+  const INPUTS: Record<string, () => void> = {
+    ホイール: () => input("wheel", h.q("#preview h2")),
+    "押す・触れる": () => input("pointerdown", h.q("#preview h2")),
+    中を選んでからのキー: () => input("keydown", h.q("#preview h2")),
+    前に押してからのキー: () => input("keydown", h.window.document.body),
+  };
+  for (const [what, act] of Object.entries(INPUTS)) {
+    for (const isBefore of [true, false]) {
+      const when = isBefore ? "操作してから高さが変わっても" : "高さが変わってから操作しても";
+      test(`合わせた側を${what}で動かすとき、${when}、1 回目から連動する`, async () => {
+        await bootSplit();
+        input("pointerdown", pane("preview"));
+        await scroll("source", 800);
+        const { preview } = positions();
+        if (isBefore) act();
+        diagramHeight = 500;
+        if (!isBefore) act();
+        await scroll("preview", preview + 700);
+        expect(positions().source).toBeGreaterThan(1000);
+      });
+    }
+  }
+
+  const OTHER_INPUTS: Record<string, () => void> = {
+    動かした側を押したあとのキー: () => {
+      input("pointerdown", pane("source"));
+      input("keydown", h.window.document.body);
+    },
+    欄の外を押したあとのキー: () => {
+      input("pointerdown", h.el("toc-btn"));
+      input("keydown", h.window.document.body);
+    },
+    欄の外でのホイール: () => input("wheel", h.el("toc-btn")),
+    もう一度動かした側を動かす操作: () => {
+      input("pointerdown", pane("preview"));
+      pane("source").scrollTop = 800;
+      send("source");
+    },
+  };
+  for (const [what, act] of Object.entries(OTHER_INPUTS)) {
+    test(`${what}は、合わせた側の操作とみなさない`, async () => {
+      await bootSplit();
+      input("pointerdown", pane("preview"));
+      await scroll("source", 700);
+      act();
+      const { source } = positions();
+      diagramHeight = 500;
+      pane("preview").scrollTop += 500;
+      await deliver();
+      expect(positions().source).toBe(source);
+    });
+  }
+
+  test("合わせた側の高さと位置が変わったあとは、操作の知らせが無くても 2 回目から連動する", async () => {
+    await bootSplit();
+    await scroll("source", 800);
+    diagramHeight = 500;
+    await scroll("preview", positions().preview + 500);
+    expect(positions().source).toBe(800);
+    await scroll("preview", positions().preview + 700);
+    expect(positions().source).toBeGreaterThan(900);
+  });
+
+  async function openWhileDrawing(body = RAW) {
+    let finish = () => {};
+    mermaidStub.untilRunFinishes = new Promise((resolve) => {
+      finish = () => {
+        mermaidStub.untilRunFinishes = null;
+        resolve();
+      };
+    });
+    h.files["docs/guide.md"] = {
+      raw: `${body}\n図`,
+      html: `${htmlOf(body)}<pre class="mermaid">graph TD</pre>`,
+      sha: "s2",
+    };
+    h.click(h.q('#tree .tree-item[title="docs/guide.md"]'));
+    await h.flush(6);
+    await deliver();
+    return () => finish();
+  }
+
+  test("図を描いている間に動かしても、描き終わったあとの 1 回目から連動する", async () => {
+    await bootSplit();
+    const finish = await openWhileDrawing();
+    await scroll("source", 800);
+    diagramHeight = 500;
+    finish();
+    await h.flush(4);
+    await scroll("preview", 2320);
+    expectFollowed("preview", 2320);
+  });
+
+  test("動かしてから scroll が届くまでに図を描き終わっても、連動する", async () => {
+    await bootSplit();
+    const finish = await openWhileDrawing();
+    await scroll("source", 800);
+    pane("preview").scrollTop = 1920;
+    finish();
+    await h.flush(4);
+    await deliver();
+    expectFollowed("preview", 1920);
+  });
+
+  test("先頭にいたまま長さの違うファイルを開き、図の描画中に見出しへ移っても、連動する", async () => {
+    await bootSplit();
+    await scroll("source", 800);
+    await scroll("source", 0);
+    const finish = await openWhileDrawing(`${RAW}\n${RAW}`);
+    await scroll("preview", 1500);
+    expectFollowed("preview", 1500);
+    finish();
+  });
+
+  const HEIGHT_CHANGES: Record<string, () => void> = {
+    画像の読み込み: () => {
+      h.q("#preview h2").dispatchEvent(new h.window.Event("load"));
+    },
+    画像の読み込みの失敗: () => {
+      h.q("#preview h2").dispatchEvent(new h.window.Event("error"));
+    },
+    欄の大きさの変化: () => h.emitResize(pane("preview")),
+  };
+  for (const [what, change] of Object.entries(HEIGHT_CHANGES)) {
+    test(`${what}で高さだけが変わったあと、1 回で終わる移動（ページ内検索など）でも連動する`, async () => {
+      await bootSplit();
+      await scroll("source", 800);
+      for (const top of [2310, 2900]) {
+        diagramHeight += 300;
+        change();
+        await h.flush(1);
+        await scroll("preview", top);
+        expectFollowed("preview", top);
+      }
+    });
+
+    test(`${what}と一緒に動かした側の位置が補正されても、合わせた側は動かない`, async () => {
+      await bootSplit();
+      await scroll("preview", 1920);
+      const { source } = positions();
+      diagramHeight = 500;
+      pane("preview").scrollTop += 500;
+      change();
+      send("preview");
+      await deliver();
+      expect(Math.abs(positions().source - source)).toBeLessThan(2);
+    });
+
+    test(`${what}と一緒に合わせた側が動いても、動かした側は動かない`, async () => {
+      await bootSplit();
+      await scroll("source", 800);
+      diagramHeight = 500;
+      pane("preview").scrollTop += 500;
+      change();
+      await deliver();
+      expect(positions().source).toBe(800);
+    });
+  }
+
+  for (const type of ["wheel", "pointerdown", "keydown"]) {
+    test(`図で合わせた側が動いた直後に、その欄で操作（${type}）しただけなら、動かした側は動かない`, async () => {
+      await bootSplit();
+      await scroll("source", 800);
+      diagramHeight = 500;
+      pane("preview").scrollTop += 500;
+      input(type, pane("preview"));
+      await deliver();
+      expect(positions().source).toBe(800);
+      await scroll("preview", 2400);
+      expect(positions().source).toBeGreaterThan(900);
+    });
+  }
+
+  test("知らせの無いまま高さが変わったあと、目次から 1 回で移動しても連動する", async () => {
+    await bootSplit({ [TOC_VISIBLE_KEY]: "true" });
+    await scroll("source", 800);
+    diagramHeight = 500;
+    h.click(h.q("#toc-list .toc-entry"));
+    await scroll("preview", 2310);
+    expect(positions().source).toBeGreaterThan(1000);
+  });
+
+  test("画像で高さが変わって位置を合わせ直したあとも、1 回目から連動する", async () => {
+    await bootSplit();
+    const { prototype } = h.window.HTMLImageElement;
+    Object.defineProperty(prototype, "complete", { get: () => false, configurable: true });
+    await scroll("source", 800);
+    const before = positions().preview;
+    const raw = `${RAW}\n![図](a.png)`;
+    const html = `${htmlOf(RAW)}<p><img src="/api/asset?path=a.png" alt="図"></p>`;
+    h.files["README.md"] = { raw, html, sha: "s2" };
+    h.ws.emit({ type: "changed", path: "README.md" });
+    await h.flush(6);
+    diagramHeight = 500;
+    h.emitResize(h.q("#preview > p"));
+    await deliver();
+    expect(positions()).toEqual({ source: 800, preview: before + 500 });
+    await scroll("preview", before + 800);
+    expect(pane("preview").scrollTop).toBe(before + 800);
+    expect(positions().source).toBeGreaterThan(1000);
+  });
+
+  test("連動しない設定のときは、合わせない", async () => {
+    await bootSplit({ "yomi:scrollSync:v1": "false" });
+    await scroll("source", 800);
+    expect(positions()).toEqual({ source: 800, preview: 0 });
+  });
+});
