@@ -4,8 +4,8 @@
  * - URL クエリ `?path=foo.md` を "現在開いているファイル" の single source of truth とする
  * - history.state には { path, hash, navIndex } を保存し、popstate での復元・編集モード
  *   キャンセル時の history.go(delta) 計算に使う
- * - navIndex はモジュールスコープの単調増加カウンタ。リロード時に history.state.navIndex
- *   が残っていれば、それ以上の値で再開（前進履歴に残る古い entry と衝突しないため）
+ * - navIndex は履歴の中での位置。戻る / 進む / リロードのたびに、着いた entry の
+ *   history.state.navIndex に合わせ、次に積む entry はその +1 になる
  */
 
 const PARAM = "path";
@@ -72,7 +72,7 @@ export function buildUrl(path, hash) {
 
 let navCounter = 0;
 
-/** @returns {number} 次の navIndex（単調増加） */
+/** @returns {number} 次に積む entry の navIndex */
 export function nextNavIndex() {
   return ++navCounter;
 }
@@ -83,16 +83,11 @@ export function currentNavIndex() {
 }
 
 /**
- * リロード時に history.state.navIndex から再開する。
- * 既存 navCounter より小さい値は無視（後退させない）。
- *
- * @param {number | null | undefined} from
+ * @param {number | null | undefined} navIndex
  * @returns {void}
  */
-export function seedNavCounter(from) {
-  if (typeof from === "number" && from > navCounter) {
-    navCounter = from;
-  }
+export function setNavIndex(navIndex) {
+  if (typeof navIndex === "number") navCounter = navIndex;
 }
 
 /** テスト用: navCounter をリセット（プロダクションでは呼ばない） @returns {void} */

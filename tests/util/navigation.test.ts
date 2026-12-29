@@ -6,7 +6,7 @@ import {
   getHashFromUrl,
   getPathFromUrl,
   nextNavIndex,
-  seedNavCounter,
+  setNavIndex,
 } from "../../public/navigation.js";
 
 describe("getPathFromUrl", () => {
@@ -86,12 +86,12 @@ describe("getHashFromUrl", () => {
   });
 });
 
-describe("navCounter (nextNavIndex / currentNavIndex / seedNavCounter)", () => {
+describe("navCounter (nextNavIndex / currentNavIndex / setNavIndex)", () => {
   beforeEach(() => {
     __resetNavCounterForTest();
   });
 
-  test("nextNavIndex は 1 から始まり単調増加する", () => {
+  test("nextNavIndex は 1 から始まり 1 ずつ増える", () => {
     expect(nextNavIndex()).toBe(1);
     expect(nextNavIndex()).toBe(2);
     expect(nextNavIndex()).toBe(3);
@@ -104,23 +104,22 @@ describe("navCounter (nextNavIndex / currentNavIndex / seedNavCounter)", () => {
     expect(currentNavIndex()).toBe(2);
   });
 
-  test("seedNavCounter は現在値より大きい値で進めるが、小さい値は無視", () => {
-    nextNavIndex(); // 1
-    seedNavCounter(5);
+  test("setNavIndex で、大きい値にも小さい値にも合わせられ、次はその +1 になる", () => {
+    setNavIndex(5);
     expect(currentNavIndex()).toBe(5);
     expect(nextNavIndex()).toBe(6);
 
-    // 後退させない
-    seedNavCounter(2);
-    expect(currentNavIndex()).toBe(6);
+    setNavIndex(2);
+    expect(currentNavIndex()).toBe(2);
+    expect(nextNavIndex()).toBe(3);
   });
 
-  test("seedNavCounter は null / undefined / 非 number を無視する", () => {
+  test("setNavIndex は null / undefined / 非 number を無視する", () => {
     nextNavIndex(); // 1
-    seedNavCounter(null);
-    seedNavCounter(undefined);
+    setNavIndex(null);
+    setNavIndex(undefined);
     // @ts-expect-error 非 number を渡して無視されることを確認
-    seedNavCounter("9");
+    setNavIndex("9");
     expect(currentNavIndex()).toBe(1);
   });
 });

@@ -29,7 +29,7 @@ import {
   getHashFromUrl,
   getPathFromUrl,
   nextNavIndex,
-  seedNavCounter,
+  setNavIndex,
 } from "./navigation.js";
 
 /**
@@ -40,6 +40,8 @@ import {
  * 手応えの長さだけ違う、という説明のつかない差になる。
  */
 export const COPY_FEEDBACK_MS = 1500;
+
+const SETTLE_WAIT_MS = 100;
 
 /**
  * ルート直下の README として扱うファイル名 (Issue #150)。
@@ -58,11 +60,20 @@ const ROOT_README_RE = /^readme\.(?:md|markdown|mdx)$/i;
 export function createDocument(ctx) {
   const { els, state } = ctx;
 
-  /**
-   * popstate のキャンセル復元中フラグ。
-   * `history.go` が発火させる popstate を 1 回だけ無視して二重 confirm を防ぐ。
-   */
-  let pendingCancelRestore = false;
+  /** @typedef {{ path: string | null, hash: string | null, navIndex: number | null }} HistoryPlace */
+  /** @type {HistoryPlace | null} */
+  let shown = null;
+  /** @type {number | null} */
+  let browserIndex = null;
+  /** @type {HistoryPlace | null} */
+  let settling = null;
+  /** @type {{ by: number, to: number } | null} */
+  let ownMove = null;
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let settleTimer;
+  /** @type {(() => void)[]} */
+  let settledWaiters = [];
+  let lastVisit = 0;
   /** @type {string | null} */
   let pendingExternalUrl = null;
   /** @type {ReturnType<typeof setTimeout> | null} */
@@ -262,9 +273,80 @@ export function createDocument(ctx) {
     } else {
       window.history.replaceState(entry, "", url);
     }
+    lastVisit++;
+    browserIndex = navIndex;
+    shown = entry;
+    ownMove = null;
+    settleAt(entry);
 
     ctx.setStatus("ok", t("status.showing", { path: data.path }));
     return true;
+  }
+
+  /** @returns {void} */
+  function stopWaiting() {
+    ownMove = null;
+    const waiters = settledWaiters;
+    settledWaiters = [];
+    for (const resume of waiters) resume();
+  }
+
+  /** @returns {void} */
+  function finishSettling() {
+    settling = null;
+    stopWaiting();
+  }
+
+  /** @returns {{ by: number, to: number } | null} */
+  function moveNeeded() {
+    const to = settling?.navIndex ?? null;
+    if (browserIndex === null || to === null || browserIndex === to) return null;
+    return { by: to - browserIndex, to };
+  }
+
+  /** @returns {void} */
+  function moveToSettle() {
+    ownMove = moveNeeded();
+    if (!ownMove) {
+      finishSettling();
+      return;
+    }
+    settleTimer = setTimeout(stopWaiting, SETTLE_WAIT_MS);
+    window.history.go(ownMove.by);
+  }
+
+  /**
+   * @param {HistoryPlace | null} place
+   * @returns {void}
+   */
+  function settleAt(place) {
+    settling = place;
+    clearTimeout(settleTimer);
+    if (ownMove || moveNeeded()) settleTimer = setTimeout(moveToSettle, SETTLE_WAIT_MS);
+    else finishSettling();
+  }
+
+  /**
+   * @param {HistoryPlace} place
+   * @returns {boolean}
+   */
+  function isOwnMove({ path, hash, navIndex }) {
+    const from = browserIndex;
+    browserIndex = navIndex;
+    setNavIndex(navIndex);
+    if (!settling) return false;
+    const isSettled =
+      navIndex === null
+        ? ownMove !== null
+        : navIndex === settling.navIndex && path === settling.path && hash === settling.hash;
+    if (isSettled) {
+      finishSettling();
+      return true;
+    }
+    if (!ownMove || navIndex === settling.navIndex) return false;
+    const isLate = navIndex === ownMove.to || (from !== null && navIndex === from + ownMove.by);
+    if (isLate) ownMove = null;
+    return isLate;
   }
 
   /**
@@ -272,53 +354,51 @@ export function createDocument(ctx) {
    *
    * 編集モード中に popstate が発火し、未保存変更があれば確認ダイアログを出す。
    * Cancel された場合は history.go(delta) で元のエントリにジャンプし戻す。
-   * その re-navigation も popstate を発火させるが、`pendingCancelRestore` フラグで
-   * 1 回だけ無視して二重 confirm ループを防ぐ。
    */
   function wireHistoryNavigation() {
     window.addEventListener("popstate", async (ev) => {
-      if (pendingCancelRestore) {
-        pendingCancelRestore = false;
-        return;
-      }
-
+      /** @type {HistoryPlace} */
       const target = ev.state ?? {
         path: getPathFromUrl(),
         hash: getHashFromUrl(),
-        navIndex: currentNavIndex(),
+        navIndex: null,
       };
+      if (isOwnMove(target)) return;
 
+      const visit = ++lastVisit;
       if (state.editing) {
-        if (!ctx.editor.confirmLeaveEdit()) {
-          // キャンセル: history.go(delta) で編集中のエントリへ戻す
+        const canLeave = ctx.editor.confirmLeaveEdit();
+        if (visit !== lastVisit) return;
+        if (!canLeave) {
           // re-push しない（forward 履歴と scroll restoration を壊さないため）
-          const delta = currentNavIndex() - target.navIndex;
-          if (delta !== 0) {
-            pendingCancelRestore = true;
-            // history.go が popstate を発火させなかった場合のフォールバック:
-            // 次の tick でフラグを必ず解除し、後続の戻る/進むを 1 回飲んでしまうのを防ぐ
-            setTimeout(() => {
-              pendingCancelRestore = false;
-            }, 0);
-            window.history.go(delta);
-          }
+          settleAt(shown);
           return;
         }
         ctx.editor.exitEditMode();
       }
-
-      // 到達先 navIndex まで進めておく。次の push は target.navIndex+1 から
-      seedNavCounter(target.navIndex);
+      settleAt(target);
 
       if (!target.path) return;
       ctx.preview.cancelJump();
+      if (settling) {
+        await new Promise((resolve) => settledWaiters.push(() => resolve(undefined)));
+      }
       try {
         const data = await loadFile(target.path);
+        if (visit !== lastVisit) return;
+        const canLeave = ctx.editor.confirmLeaveEdit();
+        if (visit !== lastVisit) return;
+        if (!canLeave) {
+          settleAt(shown);
+          return;
+        }
         applyFile(data);
+        shown = target;
         ctx.mobile.showTopbar();
         scrollIntoHash(target.hash);
         ctx.setStatus("ok", t("status.showing", { path: data.path }));
       } catch (err) {
+        if (visit !== lastVisit) return;
         ctx.setStatus("error", t("status.openFailed", { path: target.path, msg: errorText(err) }));
       }
     });
