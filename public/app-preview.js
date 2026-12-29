@@ -293,6 +293,8 @@ export function createPreview(ctx) {
   /* ===== Issue #9: split mode スクロール同期 ===== */
 
   function rebuildScrollSyncPairs() {
+    cancelAnimationFrame(rebuildId);
+    rebuildId = 0;
     scrollSyncPairs = [];
     if (!state.currentRaw) return;
     const headingLines = findHeadingLines(state.currentRaw);
@@ -369,6 +371,7 @@ export function createPreview(ctx) {
       follower = null;
       return;
     }
+    if (rebuildId) rebuildScrollSyncPairs();
     if (scrollSyncPairs.length === 0 || isFollowing(name)) return;
     const isSource = name === "source";
     const other = isSource ? "preview" : "source";
