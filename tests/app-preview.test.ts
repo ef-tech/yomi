@@ -1886,6 +1886,9 @@ describe("並列表示の連動 (Issue #194)", () => {
     画像の読み込み: () => {
       h.q("#preview h2").dispatchEvent(new h.window.Event("load"));
     },
+    画像の読み込みの失敗: () => {
+      h.q("#preview h2").dispatchEvent(new h.window.Event("error"));
+    },
     欄の大きさの変化: () => h.emitResize(pane("preview")),
   };
   for (const [what, change] of Object.entries(HEIGHT_CHANGES)) {
@@ -1925,6 +1928,15 @@ describe("並列表示の連動 (Issue #194)", () => {
       expect(positions().source).toBeGreaterThan(900);
     });
   }
+
+  test("知らせの無いまま高さが変わったあと、目次から 1 回で移動しても連動する", async () => {
+    await bootSplit({ [TOC_VISIBLE_KEY]: "true" });
+    await scroll("source", 800);
+    diagramHeight = 500;
+    h.click(h.q("#toc-list .toc-entry"));
+    await scroll("preview", 2310);
+    expect(positions().source).toBeGreaterThan(1000);
+  });
 
   test("画像で高さが変わって位置を合わせ直したあとも、1 回目から連動する", async () => {
     await bootSplit();
