@@ -45,8 +45,11 @@ export function createPreview(ctx) {
   // pair: { sourceY: number, previewY: number } の配列 (sourceY 昇順)
   /** @type {{ sourceY: number, previewY: number }[]} */
   let scrollSyncPairs = [];
-  /** @type {{ name: PaneName, top: number, height: number } | null} */
+  /** @type {{ name: PaneName, top: number, height: number, isTouched: boolean } | null} */
   let follower = null;
+  /** @type {PaneName | null} */
+  let pressedPane = null;
+  let rebuildId = 0;
   /** @type {HTMLInputElement[]} */
   let shownTaskBoxes = [];
   /** @type {Promise<unknown>} */
@@ -240,6 +243,7 @@ export function createPreview(ctx) {
       return;
     }
     ctx.place.forget();
+    follower = null;
     els.source.scrollTop = 0;
     els.preview.scrollTop = 0;
   }
@@ -316,7 +320,7 @@ export function createPreview(ctx) {
     }
     pairs.sort((a, b) => a.sourceY - b.sourceY);
     scrollSyncPairs = pairs;
-    if (follower) follow(follower.name);
+    if (follower && isWhereFollowed(follower)) follower.height = els[follower.name].scrollHeight;
   }
 
   function isScrollSyncActive() {
@@ -329,7 +333,22 @@ export function createPreview(ctx) {
    */
   function follow(name) {
     const { scrollTop, scrollHeight } = els[name];
-    follower = { name, top: scrollTop, height: scrollHeight };
+    follower = { name, top: scrollTop, height: scrollHeight, isTouched: false };
+  }
+
+  /**
+   * @param {{ name: PaneName, top: number }} followed
+   * @returns {boolean}
+   */
+  function isWhereFollowed({ name, top }) {
+    return Math.abs(els[name].scrollTop - top) < 1;
+  }
+
+  /** @returns {void} */
+  function acceptRedraw() {
+    if (!follower || follower.isTouched) return;
+    const { name, height } = follower;
+    if (els[name].scrollHeight !== height) follow(name);
   }
 
   /**
@@ -337,12 +356,8 @@ export function createPreview(ctx) {
    * @returns {boolean}
    */
   function isFollowing(name) {
-    if (follower?.name !== name) return false;
-    const { scrollTop, scrollHeight } = els[name];
-    if (Math.abs(scrollTop - follower.top) <= 1) return true;
-    if (scrollHeight === follower.height) return false;
-    follow(name);
-    return true;
+    acceptRedraw();
+    return follower?.name === name && isWhereFollowed(follower);
   }
 
   /**
@@ -366,18 +381,44 @@ export function createPreview(ctx) {
     follow(other);
   }
 
+  /**
+   * @param {EventTarget | null} target
+   * @returns {PaneName | null}
+   */
+  function paneOf(target) {
+    const node = /** @type {Node | null} */ (target);
+    if (els.source.contains(node)) return "source";
+    return els.preview.contains(node) ? "preview" : null;
+  }
+
+  /**
+   * @param {Event} ev
+   * @returns {void}
+   */
+  function onUserInput({ type, target }) {
+    const name = paneOf(target) ?? (type === "keydown" ? pressedPane : null);
+    if (type === "pointerdown") pressedPane = name;
+    if (follower?.name !== name) return;
+    acceptRedraw();
+    follower.isTouched = true;
+  }
+
   /** @returns {void} */
-  function onUserInput() {
-    if (!follower || !isScrollSyncActive()) return;
-    follower.height = els[follower.name].scrollHeight;
+  function onHeightChange() {
+    cancelAnimationFrame(rebuildId);
+    rebuildId = requestAnimationFrame(() => {
+      if (isScrollSyncActive()) rebuildScrollSyncPairs();
+    });
   }
 
   function wireScrollSync() {
     els.source.addEventListener("scroll", () => onScroll("source"), { passive: true });
     els.preview.addEventListener("scroll", () => onScroll("preview"), { passive: true });
-    for (const type of ["wheel", "touchstart", "pointerdown", "keydown"]) {
-      window.addEventListener(type, onUserInput, { passive: true });
+    for (const type of ["wheel", "pointerdown", "keydown"]) {
+      document.addEventListener(type, onUserInput, { passive: true, capture: true });
     }
+    new ResizeObserver(onHeightChange).observe(els.preview);
+    els.preview.addEventListener("load", onHeightChange, { capture: true });
   }
 
   /* ===== 表示モード切替 ===== */
