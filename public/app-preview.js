@@ -382,6 +382,16 @@ export function createPreview(ctx) {
   }
 
   /**
+   * @param {PaneName} name
+   * @returns {void}
+   */
+  function expectMove(name) {
+    if (follower?.name !== name) return;
+    acceptRedraw();
+    follower.isTouched = true;
+  }
+
+  /**
    * @param {EventTarget | null} target
    * @returns {PaneName | null}
    */
@@ -398,9 +408,7 @@ export function createPreview(ctx) {
   function onUserInput({ type, target }) {
     const name = paneOf(target) ?? (type === "keydown" ? pressedPane : null);
     if (type === "pointerdown") pressedPane = name;
-    if (follower?.name !== name) return;
-    acceptRedraw();
-    follower.isTouched = true;
+    if (name) expectMove(name);
   }
 
   /** @returns {void} */
@@ -418,7 +426,9 @@ export function createPreview(ctx) {
       document.addEventListener(type, onUserInput, { passive: true, capture: true });
     }
     new ResizeObserver(onHeightChange).observe(els.preview);
-    els.preview.addEventListener("load", onHeightChange, { capture: true });
+    for (const type of ["load", "error"]) {
+      els.preview.addEventListener(type, onHeightChange, { capture: true });
+    }
   }
 
   /* ===== 表示モード切替 ===== */
@@ -765,6 +775,7 @@ export function createPreview(ctx) {
       if (jump !== lastJump) return;
     }
     ctx.place.release();
+    expectMove("preview");
     document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
